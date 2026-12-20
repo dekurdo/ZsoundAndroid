@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -17,7 +19,7 @@ android {
         versionName = System.getenv("ZS_VERSION_NAME") ?: "0.0.9.1"
 
         // Optional account: Supabase URL + anon key from local.properties (never committed) or CI env.
-        val localProps = java.util.Properties().apply {
+        val localProps = Properties().apply {
             rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
         }
         fun supabase(key: String) = (localProps.getProperty(key) ?: System.getenv(key) ?: "").replace("\"", "")
