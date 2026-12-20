@@ -39,6 +39,8 @@ import app.zsound.android.player.PlayerUiState
 import app.zsound.android.player.ZsQualityAudioProcessor
 import app.zsound.android.player.ZsQualityDspMath
 import app.zsound.android.player.ZsQualityProfile
+import app.zsound.android.data.AccountManager
+import app.zsound.android.data.AccountSession
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
@@ -879,6 +881,16 @@ class CoreLogicTest {
         assertTrue(limited.all { abs(it) <= ZsQualityDspMath.LIMITER_CEILING + 0.001f })
         // Switched off: the samples go through untouched.
         assertTrue(run(enhance = false, gain = 1f).all { abs(abs(it) - 32_000 / 32_768f) < 0.0001f })
+    }
+
+    @Test
+    fun accountTimestampAndInitials() {
+        // Supabase timestamptz (UTC, microseconds) -> epoch ms, seconds precision.
+        assertEquals(1_766_265_243_000L, AccountManager.parseTimestamp("2025-12-20T21:14:03.123456+00:00"))
+        assertEquals(0L, AccountManager.parseTimestamp("not a date"))
+        val s = AccountSession("a", "r", 0L, "u", email = "jane.doe@example.com")
+        assertEquals("JD", s.initials)
+        assertEquals("Z", s.copy(email = null, displayName = "   ").initials)
     }
 
     @Test

@@ -60,6 +60,8 @@ jobs:
           ZS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ZS_VERSION_NAME: ${{ steps.ver.outputs.version }}
           ZS_VERSION_CODE: ${{ steps.ver.outputs.code }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
 
       - name: Prepare Zsound-android.apk

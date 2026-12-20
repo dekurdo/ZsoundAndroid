@@ -76,6 +76,8 @@ sealed interface NavDestination {
     data class MoodDetail(val mood: MoodItem) : NavDestination
     data class MixDetail(val mix: ZSMix) : NavDestination
     data object ReleaseRadar : NavDestination
+    data object RecentsDetail : NavDestination
+    data object ListeningStats : NavDestination
 }
 
 sealed interface SearchPhase {
@@ -176,6 +178,26 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
     val player: PlayerController = app.playerController
 
     val libraryState: StateFlow<LibraryPayload> = repo.library
+
+    // Optional account + Liquid Glass profile menu
+    val account = app.accountManager
+    val accountState: StateFlow<app.zsound.android.data.AccountState> = account.state
+    private val _profileDrawerOpen = MutableStateFlow(false)
+    val profileDrawerOpen: StateFlow<Boolean> = _profileDrawerOpen
+
+    fun setProfileDrawerOpen(open: Boolean) {
+        _profileDrawerOpen.value = open
+    }
+
+    fun signInWith(context: Context, provider: String) {
+        account.signInIntent(provider)?.let { intent -> runCatching { context.startActivity(intent) } }
+    }
+
+    /** Closes the drawer, then opens [dest] on top of the current tab. */
+    fun openFromDrawer(dest: NavDestination?) {
+        _profileDrawerOpen.value = false
+        if (dest == null) selectTab(RootTab.SETTINGS) else pushDestination(dest)
+    }
     val prefsState: StateFlow<UserPrefs> = repo.prefs
     val playerState: StateFlow<PlayerUiState> = player.state
     val clockState: StateFlow<PlaybackClockState> = player.clock

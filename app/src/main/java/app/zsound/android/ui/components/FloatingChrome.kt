@@ -109,7 +109,9 @@ fun FloatingGlassTabBar(
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val tabs = RootTab.entries
+    // Réglages opens from the profile menu, so the bar keeps 3 evenly spread tabs.
+    val tabs = listOf(RootTab.HOME, RootTab.SEARCH, RootTab.LIBRARY)
+    val inBar = selectedTab in tabs
     val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
 
     var isDragging by remember { mutableStateOf(false) }
@@ -183,6 +185,7 @@ fun FloatingGlassTabBar(
                     .graphicsLayer {
                         scaleX = lensScaleX
                         scaleY = lensScaleY
+                        alpha = if (inBar || isDragging) 1f else 0f
                     }
                     .clip(CircleShape)
                     .background(
@@ -234,7 +237,7 @@ fun FloatingGlassTabBar(
                     val slotCenter = slotWidthPx * (idx + 0.5f)
                     val dist = abs(rawCenterPx - slotCenter)
                     val prox = (1f - dist / slotWidthPx).coerceIn(0f, 1f)
-                    val isSelected = idx == activeIdx
+                    val isSelected = idx == activeIdx && (inBar || isDragging)
                     val iconScale = if (isDragging) 1f + 0.14f * prox else if (isSelected) 1.04f else 1f
                     val icon = when (tab) {
                         RootTab.HOME -> if (isSelected) Icons.Filled.Home else Icons.Outlined.Home

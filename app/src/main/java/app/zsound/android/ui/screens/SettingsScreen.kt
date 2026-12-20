@@ -90,6 +90,10 @@ fun SettingsScreen(
     onNormalizeChange: (Boolean) -> Unit,
     onZsEnhancementChange: (Boolean) -> Unit,
     onZsProfileChange: (String) -> Unit,
+    accountState: app.zsound.android.data.AccountState = app.zsound.android.data.AccountState(),
+    onSignIn: (String) -> Unit = {},
+    onSyncNow: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     onAutoplayChange: (Boolean) -> Unit,
     onCrossfadeChange: (Int) -> Unit,
     onSpeedChange: (Float) -> Unit,
@@ -122,6 +126,18 @@ fun SettingsScreen(
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold
             )
+        }
+
+        item(key = "account_section") {
+            SettingsCard(title = "COMPTE & SYNCHRONISATION", palette = palette) {
+                app.zsound.android.ui.components.AccountSettingsSection(
+                    state = accountState,
+                    palette = palette,
+                    onSignIn = onSignIn,
+                    onSyncNow = onSyncNow,
+                    onSignOut = onSignOut
+                )
+            }
         }
 
         item(key = "theme_section") {
