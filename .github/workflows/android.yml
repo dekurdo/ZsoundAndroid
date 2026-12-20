@@ -37,9 +37,10 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="0.0.8.2"
+            VER="0.0.9"
           fi
-          CODE="${GITHUB_RUN_NUMBER:-1}"
+          # Run numbers restarted at 1 with the repository move: stay above the published version codes.
+          CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
 
@@ -67,7 +68,7 @@ jobs:
           path: Zsound-android.apk
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
@@ -75,7 +76,9 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Lecteur plein écran encore plus respirable et épuré : suppression du point vert sur les périphériques audio connectés et du texte supérieur superflu, avec signature bleue Zsound unifiée (progression, favoris, aléatoire, répétition, badge ZS Quality, sortie audio)
-            - Liquid Glass nettement plus visible : verre cristallin translucide avec reflets spéculaires et bordures biseautées lumineuses sur la barre d'onglets, le mini-lecteur, les catégories et les pilules de filtres (suppression du voile noir opaque en bas de l'écran)
+            - Moteur audio ZS : cache disque persistant (1, 2 ou 5 Go), préchargement des titres suivants, reprise silencieuse après une coupure réseau
+            - ZS Quality Enhancement : traitement 32-bit float, limiteur doux, clarté subtile et normalisation LUFS
+            - Verre fumé translucide avec flou réel du contenu (Android 12L et plus), pilule neutre en OLED et bleutée en Zsound Bleu
+            - Lecteur plein écran épuré : grande pochette, dégradé vers le noir, minuteur de veille, vitesse dans le menu •••
           files: Zsound-android.apk
           make_latest: true

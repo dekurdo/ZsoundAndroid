@@ -28,7 +28,14 @@ class ZsoundApplication : Application(), ImageLoaderFactory {
         YouTubeClient.initCache(cacheDir)
         app.zsound.android.data.ZsoundAudioExtractor.initDiskCache(cacheDir)
         libraryRepository = LibraryRepository(this)
-        app.zsound.android.data.AudioDiskCache.init(this)
+        val savedCapMb = getSharedPreferences(
+            app.zsound.android.data.AudioDiskCache.PREFS_NAME,
+            MODE_PRIVATE
+        ).getInt(
+            app.zsound.android.data.AudioDiskCache.KEY_MAX_MB,
+            app.zsound.android.data.AudioDiskCache.DEFAULT_MAX_MB
+        )
+        app.zsound.android.data.AudioDiskCache.init(this, savedCapMb)
         offlineRepository = OfflineRepository(this)
         releaseRadarRepository = ReleaseRadarRepository(this)
         playerController = PlayerController(this, libraryRepository, offlineRepository)

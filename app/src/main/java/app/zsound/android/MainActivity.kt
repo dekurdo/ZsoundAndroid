@@ -23,13 +23,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -37,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -63,7 +68,10 @@ import app.zsound.android.ui.screens.MoodDetailScreen
 import app.zsound.android.ui.screens.ReleaseRadarScreen
 import app.zsound.android.ui.screens.SearchScreen
 import app.zsound.android.ui.screens.SettingsScreen
+import app.zsound.android.ui.theme.GlassBackdrop
+import app.zsound.android.ui.theme.LocalGlassBackdrop
 import app.zsound.android.ui.theme.ZSPalette
+import app.zsound.android.ui.theme.recordGlassBackdrop
 import app.zsound.android.ui.viewmodel.NavDestination
 import app.zsound.android.ui.viewmodel.RootTab
 import app.zsound.android.ui.viewmodel.ZsoundViewModel
@@ -167,7 +175,11 @@ private fun ZsoundAppRoot(
         }
     }
 
-    val bottomClearance = if (playerState.current != null) 156.dp else 94.dp
+    // Dock = 8 margin + 62 tab bar (+ 9 gap + 62 mini player), then 16 of air under the last row.
+    val navigationInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomClearance = navigationInset + (if (playerState.current != null) 157.dp else 86.dp)
+    val backdropLayer = rememberGraphicsLayer()
+    val glassBackdrop = remember(backdropLayer, palette.bg) { GlassBackdrop(backdropLayer, palette.bg) }
 
     Box(
         modifier = Modifier
@@ -185,6 +197,7 @@ private fun ZsoundAppRoot(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .recordGlassBackdrop(backdropLayer)
                 .statusBarsPadding()
         ) {
             if (prefs.offlineMode) {
@@ -453,6 +466,7 @@ private fun ZsoundAppRoot(
                         onAudioCacheCapChange = { vm.setAudioCacheMaxMb(it) },
                         onClearAudioCache = { vm.clearAudioCache() },
                         onNormalizeChange = { vm.setNormalizeVolume(it) },
+                        onZsEnhancementChange = { vm.setZsQualityEnhancement(it) },
                         onAutoplayChange = { vm.setAutoplay(it) },
                         onCrossfadeChange = { vm.setCrossfade(it) },
                         onSpeedChange = { vm.setPlaybackSpeed(it) },
@@ -476,50 +490,46 @@ private fun ZsoundAppRoot(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.55f to palette.bg.copy(alpha = 0.18f),
-                        1.0f to palette.bg.copy(alpha = 0.48f)
+        CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                ToastBanner(
+                    message = playerState.toastMessage,
+                    palette = palette,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                val currentTrack = playerState.current
+                if (currentTrack != null && !fullPlayerOpen) {
+                    FloatingMiniPlayer(
+                        track = currentTrack,
+                        isPlaying = playerState.isPlaying,
+                        isLiked = likedIds.contains(currentTrack.id),
+                        clockState = vm.clockState,
+                        isOffline = offlineUi.downloadedIds.contains(currentTrack.id),
+                        streamMeta = playerState.streamMeta,
+                        localCoverFile = offlineUi.coverFiles[currentTrack.id],
+                        palette = palette,
+                        onOpenFullPlayer = { vm.openFullPlayer() },
+                        onToggleLike = { vm.repo.toggleLike(currentTrack) },
+                        onTogglePlayPause = { vm.player.togglePlayPause() },
+                        onPrevious = { vm.player.previous() },
+                        onNext = { vm.player.next(manual = true) }
                     )
-                )
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            ToastBanner(
-                message = playerState.toastMessage,
-                palette = palette,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-            val currentTrack = playerState.current
-            if (currentTrack != null && !fullPlayerOpen) {
-                FloatingMiniPlayer(
-                    track = currentTrack,
-                    isPlaying = playerState.isPlaying,
-                    isLiked = likedIds.contains(currentTrack.id),
-                    clockState = vm.clockState,
-                    isOffline = offlineUi.downloadedIds.contains(currentTrack.id),
-                    localCoverFile = offlineUi.coverFiles[currentTrack.id],
-                    palette = palette,
-                    onOpenFullPlayer = { vm.openFullPlayer() },
-                    onToggleLike = { vm.repo.toggleLike(currentTrack) },
-                    onTogglePlayPause = { vm.player.togglePlayPause() },
-                    onPrevious = { vm.player.previous() },
-                    onNext = { vm.player.next(manual = true) }
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-            if (!fullPlayerOpen) {
-                FloatingGlassTabBar(
-                    selectedTab = selectedTab,
-                    palette = palette,
-                    onSelectTab = { vm.selectTab(it) }
-                )
+                    Spacer(modifier = Modifier.height(9.dp))
+                }
+                if (!fullPlayerOpen) {
+                    FloatingGlassTabBar(
+                        selectedTab = selectedTab,
+                        palette = palette,
+                        onSelectTab = { vm.selectTab(it) }
+                    )
+                }
             }
         }
 
@@ -546,8 +556,6 @@ private fun ZsoundAppRoot(
                     offlineUi = offlineUi,
                     lyrics = lyrics,
                     lyricsLoading = lyricsLoading,
-                    playbackSpeed = prefs.playbackSpeed.toFloat(),
-                    currentQuality = prefs.wifiQuality,
                     palette = palette,
                     onClose = { vm.closeFullPlayer() },
                     onArtistsClick = { vm.onFullPlayerArtistsTapped(it) },
@@ -561,11 +569,8 @@ private fun ZsoundAppRoot(
                     onSeek = { vm.player.seekTo(it) },
                     onToggleShuffle = { vm.player.toggleShuffle() },
                     onCycleRepeat = { vm.player.cycleRepeat() },
-                    onSelectSpeed = { vm.setPlaybackSpeed(it) },
-                    onSelectQuality = {
-                        vm.setWifiQuality(it)
-                        vm.player.showToast("Qualité : ${it.title}")
-                    },
+                    onSetSleepTimer = { vm.player.setSleepTimer(it) },
+                    onSleepAtEndOfTrack = { vm.player.sleepAtEndOfTrack() },
                     onOpenOutputSwitcher = { vm.openOutputSwitcher() },
                     onOpenBluetoothSettings = { vm.openBluetoothSettings() },
                     onSelectOutputDevice = { vm.selectOutputDevice(it) },
@@ -596,6 +601,8 @@ private fun ZsoundAppRoot(
                 isDownloaded = offlineUi.downloadedIds.contains(actionTrack.id),
                 isDownloading = offlineUi.progressMap.containsKey(actionTrack.id),
                 playlists = library.playlists,
+                playbackSpeed = prefs.playbackSpeed.toFloat(),
+                onSelectSpeed = { vm.setPlaybackSpeed(it) },
                 palette = palette,
                 onToggleLike = { vm.repo.toggleLike(actionTrack) },
                 onDownload = { vm.downloadTrack(actionTrack) },

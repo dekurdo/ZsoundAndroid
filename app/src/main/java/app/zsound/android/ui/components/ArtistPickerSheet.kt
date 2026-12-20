@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +67,7 @@ import app.zsound.android.model.sizedThumb
 import app.zsound.android.ui.theme.ZSPalette
 import app.zsound.android.ui.viewmodel.ArtistPickerState
 import coil.compose.AsyncImage
+import kotlin.math.abs
 
 /**
  * Spotify-style multi-artist picker sheet, invoked exclusively from FullPlayerScreen.
@@ -247,6 +249,8 @@ fun TrackActionsBottomSheet(
     isDownloaded: Boolean = false,
     isDownloading: Boolean = false,
     playlists: List<LocalPlaylist>,
+    playbackSpeed: Float,
+    onSelectSpeed: (Float) -> Unit,
     palette: ZSPalette,
     onToggleLike: () -> Unit,
     onDownload: () -> Unit = {},
@@ -262,6 +266,7 @@ fun TrackActionsBottomSheet(
 ) {
     val haptic = LocalHapticFeedback.current
     var showPlaylists by remember { mutableStateOf(false) }
+    var showSpeeds by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -308,7 +313,20 @@ fun TrackActionsBottomSheet(
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
             Spacer(modifier = Modifier.height(6.dp))
 
-            if (!showPlaylists) {
+            if (showSpeeds) {
+                listOf(0.5f, 0.75f, 0.85f, 1f, 1.15f, 1.25f, 1.5f, 1.75f, 2f).forEach { speed ->
+                    val active = abs(playbackSpeed - speed) < 0.01f
+                    ActionSheetItem(
+                        icon = if (active) Icons.Filled.Check else Icons.Filled.Speed,
+                        label = if (speed == 1f) "1× (Normal)" else speedLabel(speed),
+                        tint = if (active) palette.accentLight else palette.textMuted,
+                        palette = palette
+                    ) {
+                        onSelectSpeed(speed)
+                        onDismiss()
+                    }
+                }
+            } else if (!showPlaylists) {
                 ActionSheetItem(
                     icon = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                     label = if (isLiked) "Retirer des titres likés" else "Ajouter aux titres likés",
@@ -379,6 +397,13 @@ fun TrackActionsBottomSheet(
                 ) {
                     showPlaylists = true
                 }
+                ActionSheetItem(
+                    icon = Icons.Filled.Speed,
+                    label = "Vitesse de lecture · ${speedLabel(playbackSpeed)}",
+                    palette = palette
+                ) {
+                    showSpeeds = true
+                }
                 if (onOpenAlbum != null && !track.albumId.isNullOrBlank() && track.album.isNotBlank()) {
                     ActionSheetItem(
                         icon = Icons.Filled.Album,
@@ -414,6 +439,8 @@ fun TrackActionsBottomSheet(
         }
     }
 }
+
+private fun speedLabel(speed: Float): String = "${speed.toString().removeSuffix(".0")}×"
 
 @Composable
 private fun ActionSheetItem(

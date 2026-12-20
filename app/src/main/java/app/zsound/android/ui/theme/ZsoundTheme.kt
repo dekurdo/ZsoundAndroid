@@ -3,12 +3,8 @@ package app.zsound.android.ui.theme
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
-import android.graphics.RenderEffect
-import android.graphics.RuntimeShader
-import android.graphics.Shader
 import android.os.Build
 import android.util.LruCache
-import androidx.annotation.RequiresApi
 import coil.Coil
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -22,18 +18,33 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -95,169 +106,78 @@ data class ZSPalette(
     }
 }
 
-private const val GLASMIO_AGSL = """
-uniform shader content;
-uniform float2 resolution;
-uniform float cornerRadius;
-uniform float4 tintColor;
-uniform float maxLuma;
-uniform float pressGlow;
+private val SmokedGlass = Color(0xFF0D0E11)
 
-float sdRoundedBox(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-}
+/** Screen content recorded by [recordGlassBackdrop], drawn blurred inside the glass that floats above it. */
+class GlassBackdrop(val layer: GraphicsLayer, val background: Color)
 
-half4 main(float2 fragCoord) {
-    float2 safeRes = max(resolution, float2(2.0));
-    float2 halfSize = safeRes * 0.5;
-    float r = clamp(cornerRadius, 1.0, min(halfSize.x, halfSize.y));
-    float2 p = fragCoord - halfSize;
-    float d = sdRoundedBox(p, halfSize, r);
+/** Provide it only around glass that sits outside the recorded content: a layer cannot draw itself. */
+val LocalGlassBackdrop = staticCompositionLocalOf<GlassBackdrop?> { null }
 
-    // Optical edge normal & subtle Glasmio inward refraction near the glass rim
-    float2 eps = float2(1.5, 0.0);
-    float2 grad = float2(
-        sdRoundedBox(p + eps.xy, halfSize, r) - sdRoundedBox(p - eps.xy, halfSize, r),
-        sdRoundedBox(p + eps.yx, halfSize, r) - sdRoundedBox(p - eps.yx, halfSize, r)
-    );
-    float gradLen = max(length(grad), 0.001);
-    float2 normal = grad / gradLen;
-    float rimMask = smoothstep(-20.0, 0.0, d);
-    float2 samplePos = clamp(fragCoord - normal * (rimMask * 5.5), float2(1.0), safeRes - float2(1.0));
-    half4 src = content.eval(samplePos);
+// API 31 does not refresh a nested RenderEffect when the content behind it changes, so it gets the dark fallback.
+private val supportsBackdropBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2
 
-    // Glasmio recovered max-luma transform + chroma recovery
-    half Y = dot(src.rgb, half3(0.2126, 0.7152, 0.0722));
-    half gain = clamp(half(1.0) - Y * half(1.0 - maxLuma), half(0.0), half(1.0));
-    half3 adjusted = mix(half3(gain * Y), gain * src.rgb, half(1.0) + half(0.3) * (half(1.0) - gain));
-
-    half3 tinted = mix(adjusted, half3(tintColor.rgb), half(tintColor.a * 0.55));
-    // Upper specular glint & press boost
-    float upperLight = smoothstep(halfSize.y * 0.6, -halfSize.y, p.y);
-    tinted += half3(0.14 * upperLight + 0.08 * pressGlow);
-    tinted += half3(rimMask * 0.15);
-
-    return half4(clamp(tinted, half3(0.0), half3(1.0)), src.a);
-}
-"""
-
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun buildGlasmioRenderEffect(
-    width: Float,
-    height: Float,
-    cornerRadiusPx: Float,
-    tint: Color,
-    maxLuma: Float,
-    pressGlow: Float
-): RenderEffect? = runCatching {
-    val blur = RenderEffect.createBlurEffect(20f, 20f, Shader.TileMode.CLAMP)
-    val shader = RuntimeShader(GLASMIO_AGSL).apply {
-        setFloatUniform("resolution", width, height)
-        setFloatUniform("cornerRadius", cornerRadiusPx)
-        setFloatUniform("tintColor", tint.red, tint.green, tint.blue, tint.alpha)
-        setFloatUniform("maxLuma", maxLuma)
-        setFloatUniform("pressGlow", pressGlow)
+fun Modifier.recordGlassBackdrop(layer: GraphicsLayer): Modifier =
+    if (!supportsBackdropBlur) this else drawWithContent {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
     }
-    val optical = RenderEffect.createRuntimeShaderEffect(shader, "content")
-    RenderEffect.createChainEffect(optical, blur)
-}.getOrNull()
 
+/** Hairline rim: light at the top, faint at the bottom, almost invisible on the sides. */
+private fun rimBrush(top: Float) = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = top),
+    0.3f to Color.White.copy(alpha = 0.03f),
+    0.7f to Color.White.copy(alpha = 0.03f),
+    1f to Color.White.copy(alpha = top * 0.55f)
+)
+
+/** Smoked translucent glass: neutral on OLED, the same glass with a light accent tint on Zsound Blue. */
 @Composable
 fun GlassSurface(
     palette: ZSPalette,
     cornerRadius: Dp = 26.dp,
-    accentGlow: Color = palette.accent,
-    pressGlow: Float = 0f,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val cornerRadiusPx = with(LocalDensity.current) { cornerRadius.toPx() }
-    val isAndroid13Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val isAndroid12Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val topFill = if (palette.isAmoled) Color(0xFF1E2233).copy(alpha = 0.44f) else Color(0xFF1C3B7A).copy(alpha = 0.46f)
-    val bottomFill = if (palette.isAmoled) Color(0xFF0E111B).copy(alpha = 0.54f) else Color(0xFF0E204A).copy(alpha = 0.58f)
-    val sheenBrush = Brush.linearGradient(
-        colors = if (palette.isAmoled) {
-            listOf(
-                Color.White.copy(alpha = 0.22f),
-                Color.White.copy(alpha = 0.05f),
-                Color.Transparent,
-                palette.accentLight.copy(alpha = 0.08f)
-            )
-        } else {
-            listOf(
-                palette.accentLight.copy(alpha = 0.26f),
-                Color.White.copy(alpha = 0.06f),
-                Color.Transparent,
-                palette.accentLight.copy(alpha = 0.12f)
-            )
-        }
-    )
-    val borderBrush = Brush.linearGradient(
-        colors = if (palette.isAmoled) {
-            listOf(
-                Color.White.copy(alpha = 0.42f),
-                Color.White.copy(alpha = 0.10f),
-                palette.accentLight.copy(alpha = 0.26f)
-            )
-        } else {
-            listOf(
-                Color.White.copy(alpha = 0.48f),
-                palette.accentLight.copy(alpha = 0.32f),
-                Color.White.copy(alpha = 0.16f)
-            )
-        }
-    )
+    val backdrop = if (supportsBackdropBlur) LocalGlassBackdrop.current else null
+    val blurLayer = rememberGraphicsLayer()
+    val blurRadius = with(LocalDensity.current) { 22.dp.toPx() }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val smoke = if (backdrop != null) 0.52f else 0.86f
     Box(
         modifier = modifier
+            .shadow(
+                elevation = 10.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = 0.5f),
+                spotColor = Color.Black.copy(alpha = 0.5f)
+            )
+            .onGloballyPositioned { origin = it.positionInRoot() }
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(topFill, bottomFill)
-                )
-            )
-            .background(sheenBrush)
-            .border(width = 1.dp, brush = borderBrush, shape = shape)
-    ) {
-        if (isAndroid12Plus) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        if (size.width > 2f && size.height > 2f) {
-                            renderEffect = if (isAndroid13Plus) {
-                                buildGlasmioRenderEffect(
-                                    width = size.width,
-                                    height = size.height,
-                                    cornerRadiusPx = cornerRadiusPx,
-                                    tint = if (palette.isAmoled) Color(0xFF1E2233).copy(alpha = 0.30f) else accentGlow.copy(alpha = 0.34f),
-                                    maxLuma = if (palette.isAmoled) 0.72f else 0.80f,
-                                    pressGlow = pressGlow
-                                )?.asComposeRenderEffect()
-                            } else {
-                                runCatching {
-                                    RenderEffect.createBlurEffect(
-                                        20f,
-                                        20f,
-                                        Shader.TileMode.CLAMP
-                                    ).asComposeRenderEffect()
-                                }.getOrNull()
-                            }
-                        }
+            .drawBehind {
+                if (backdrop != null) {
+                    blurLayer.renderEffect = BlurEffect(blurRadius, blurRadius, TileMode.Clamp)
+                    blurLayer.record {
+                        drawRect(backdrop.background)
+                        translate(left = -origin.x, top = -origin.y) { drawLayer(backdrop.layer) }
                     }
-                    .background(sheenBrush)
-            )
-        }
-        content()
-    }
+                    drawLayer(blurLayer)
+                }
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(SmokedGlass.copy(alpha = smoke), SmokedGlass.copy(alpha = smoke + 0.08f))
+                    )
+                )
+                if (!palette.isAmoled) drawRect(palette.accent.copy(alpha = 0.18f))
+            }
+            .border(width = 0.6.dp, brush = rimBrush(0.22f), shape = shape),
+        content = content
+    )
 }
 
-/**
- * Theme-adaptive translucent Liquid Glass surface tuned for 120 Hz scrolling lists & tiles:
- * smoked glass on Pure OLED Dark and sapphire glass on Zsound Blue.
- */
+/** Light translucent surface for tiles and chips inside scrolling lists (no blur: they sit on a plain background). */
 fun Modifier.darkLiquidGlass(
     cornerRadius: Dp = 12.dp,
     tint: Color? = null,
@@ -266,44 +186,15 @@ fun Modifier.darkLiquidGlass(
     palette: ZSPalette? = null
 ): Modifier {
     val shape = RoundedCornerShape(cornerRadius)
-    val isBlue = palette != null && !palette.isAmoled
-    val accentLight = palette?.accentLight ?: Color(0xFF8FB0FF)
-    val topColor = when {
-        tint != null -> tint.copy(alpha = tintAlpha ?: 0.34f)
-        isBlue -> Color(0xFF21428A).copy(alpha = tintAlpha ?: 0.50f)
-        else -> Color(0xFF242838).copy(alpha = tintAlpha ?: 0.46f)
+    val fill = when {
+        tint != null -> tint.copy(alpha = tintAlpha ?: 0.28f)
+        palette != null && !palette.isAmoled -> palette.accent.copy(alpha = tintAlpha ?: 0.18f)
+        else -> Color.White.copy(alpha = tintAlpha ?: 0.08f)
     }
-    val bottomColor = when {
-        tint != null -> tint.copy(alpha = (tintAlpha ?: 0.34f) * 0.78f)
-        isBlue -> Color(0xFF112454).copy(alpha = tintAlpha?.let { it * 1.12f } ?: 0.56f)
-        else -> Color(0xFF131622).copy(alpha = tintAlpha?.let { it * 1.12f } ?: 0.52f)
-    }
-    val sheenColors = listOf(
-        Color.White.copy(alpha = 0.22f),
-        Color.White.copy(alpha = 0.05f),
-        Color.Transparent,
-        accentLight.copy(alpha = if (isBlue) 0.14f else 0.10f)
-    )
-    val borderBrush = Brush.linearGradient(
-        colors = if (isBlue) {
-            listOf(
-                Color.White.copy(alpha = (borderAlpha + 0.30f).coerceIn(0.46f, 0.62f)),
-                accentLight.copy(alpha = 0.32f),
-                Color.White.copy(alpha = 0.14f)
-            )
-        } else {
-            listOf(
-                Color.White.copy(alpha = (borderAlpha + 0.24f).coerceIn(0.40f, 0.56f)),
-                Color.White.copy(alpha = 0.10f),
-                accentLight.copy(alpha = 0.24f)
-            )
-        }
-    )
     return this
         .clip(shape)
-        .background(Brush.verticalGradient(colors = listOf(topColor, bottomColor)))
-        .background(Brush.linearGradient(colors = sheenColors))
-        .border(1.dp, borderBrush, shape)
+        .background(fill)
+        .border(0.6.dp, rimBrush(borderAlpha), shape)
 }
 
 @Composable

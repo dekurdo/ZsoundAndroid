@@ -1,6 +1,10 @@
 package app.zsound.android
 
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
 import app.zsound.android.data.AppUpdater
+import app.zsound.android.data.AudioDiskCache
+import app.zsound.android.data.CachedFormat
 import app.zsound.android.data.OfflineRepository
 import app.zsound.android.data.PlaylistExporter
 import app.zsound.android.data.PlaylistLinkImporter
@@ -32,6 +36,8 @@ import app.zsound.android.model.ZSEditorial
 import app.zsound.android.model.formatStorageBytes
 import app.zsound.android.player.PlaybackClockState
 import app.zsound.android.player.PlayerUiState
+import app.zsound.android.player.ZsQualityAudioProcessor
+import app.zsound.android.player.ZsQualityDspMath
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
@@ -41,6 +47,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
 
 class CoreLogicTest {
 
@@ -819,5 +828,55 @@ class CoreLogicTest {
         val fallback = app.zsound.android.data.ZsoundAudioExtractor.pickFastFallbackFormat(stream, excludingItag = 141)
         assertEquals(140, fallback?.itag)
         assertEquals(600_000L, app.zsound.android.data.ZsoundAudioExtractor.REFRESH_MARGIN_MS)
+    }
+
+    @Test
+    fun audioCacheCapsAndKeysAreSafe() {
+        assertEquals(listOf(1024, 2048, 5120), listOf(1024, 2048, 5120).map(AudioDiskCache::normalizeCapMb))
+        assertEquals(1024, AudioDiskCache.normalizeCapMb(500))
+        assertEquals(AudioDiskCache.DEFAULT_MAX_MB, AudioDiskCache.normalizeCapMb(-1))
+
+        val aac = AudioFormat(141, "https://example.com/141", "AAC", 256, 48000, 8000L, false)
+        assertFalse(AudioDiskCache.cacheKey("id", aac) == AudioDiskCache.cacheKey("id", aac.copy(itag = 140)))
+
+        val cached = CachedFormat(141, "AAC", 256, 48000, null, 180.0, AudioQuality.ZS, -3.0)
+        val restored = Json.decodeFromString<CachedFormat>(Json.encodeToString(cached))
+        assertEquals(cached, restored)
+        assertEquals(AudioDiskCache.cacheKey("id", aac), AudioDiskCache.cacheKey("id", restored.toAudioFormat()))
+
+        val meta = StreamMeta(AudioQuality.AUTO, AudioQuality.ZS, "AAC", 256, 48000, StreamMeta.CACHE_LABEL)
+        assertTrue(meta.isCached && meta.isZsQuality)
+    }
+
+    @Test
+    fun lufsGainIsClamped() {
+        assertEquals(1f, ZsQualityDspMath.lufsNormalizationGain(null), 0.0001f)
+        assertEquals(1.995f, ZsQualityDspMath.lufsNormalizationGain(-20.0), 0.01f)
+        assertEquals(0.251f, ZsQualityDspMath.lufsNormalizationGain(30.0), 0.01f)
+    }
+
+    @Test
+    fun zsProcessorOutputsLimitedFloat() {
+        fun run(enhance: Boolean, gain: Float): List<Float> {
+            val processor = ZsQualityAudioProcessor().apply {
+                enhancementEnabled = enhance
+                boost = gain
+            }
+            val out = processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
+            assertEquals(C.ENCODING_PCM_FLOAT, out.encoding)
+            processor.flush()
+            val input = ByteBuffer.allocateDirect(4_800 * 2).order(ByteOrder.nativeOrder())
+            repeat(4_800) { input.putShort(if ((it / 48) % 2 == 0) 32_000 else -32_000) }
+            input.flip()
+            processor.queueInput(input)
+            val floats = processor.output.asFloatBuffer()
+            return List(floats.remaining()) { floats.get() }
+        }
+
+        val limited = run(enhance = true, gain = 2f)
+        assertEquals(4_800, limited.size)
+        assertTrue(limited.all { abs(it) <= ZsQualityDspMath.LIMITER_CEILING + 0.001f })
+        // Switched off: the samples go through untouched.
+        assertTrue(run(enhance = false, gain = 1f).all { abs(abs(it) - 32_000 / 32_768f) < 0.0001f })
     }
 }

@@ -31,7 +31,8 @@ data class ZsoundPortablePreferences(
     val eqEnabled: Boolean? = null,
     val eqPreset: String? = null,
     val eqBands: List<Double>? = null,
-    val bassBoostDb: Double? = null
+    val bassBoostDb: Double? = null,
+    val zsQualityEnhancement: Boolean? = null
 )
 
 @Serializable
@@ -106,7 +107,8 @@ object BackupManager {
             eqEnabled = prefs.eqEnabled,
             eqPreset = prefs.eqPreset.name.lowercase(Locale.ROOT),
             eqBands = prefs.eqBands,
-            bassBoostDb = prefs.bassBoostDb
+            bassBoostDb = prefs.bassBoostDb,
+            zsQualityEnhancement = prefs.zsQualityEnhancement
         ),
         downloadedTrackManifest = downloadedTracks
     )

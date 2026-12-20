@@ -88,6 +88,7 @@ fun SettingsScreen(
     onAudioCacheCapChange: (Int) -> Unit = {},
     onClearAudioCache: () -> Unit = {},
     onNormalizeChange: (Boolean) -> Unit,
+    onZsEnhancementChange: (Boolean) -> Unit,
     onAutoplayChange: (Boolean) -> Unit,
     onCrossfadeChange: (Int) -> Unit,
     onSpeedChange: (Float) -> Unit,
@@ -228,8 +229,16 @@ fun SettingsScreen(
                 }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(vertical = 8.dp))
                 ToggleRow(
+                    title = "ZS Quality Enhancement",
+                    subtitle = "Traitement 32-bit float : limiteur doux et clarté subtile",
+                    checked = prefs.zsQualityEnhancement,
+                    palette = palette,
+                    onCheckedChange = onZsEnhancementChange
+                )
+                HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(vertical = 8.dp))
+                ToggleRow(
                     title = "Normalisation du son",
-                    subtitle = "Équilibre le volume entre les titres (désactivé en ZS Quality)",
+                    subtitle = "Équilibre le volume entre les titres (LUFS)",
                     checked = prefs.normalizeVolume,
                     palette = palette,
                     onCheckedChange = onNormalizeChange
@@ -387,7 +396,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(250 to "250 Mo", 500 to "500 Mo", 1024 to "1 Go").forEach { (mb, label) ->
+                        listOf(1024 to "1 Go", 2048 to "2 Go", 5120 to "5 Go").forEach { (mb, label) ->
                             val active = prefs.audioCacheMaxMb == mb
                             Text(
                                 text = label,
