@@ -445,25 +445,28 @@ fun FullPlayerScreen(
                         tint = if (outputDevice.isExternal) highlight else Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = outputDevice.name,
-                        color = if (outputDevice.isExternal) Color.White else Color.White.copy(alpha = 0.72f),
-                        fontSize = 12.5.sp,
-                        lineHeight = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (state.streamMeta?.isZsQuality == true) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    // Device name on one line, ZS Quality badge underneath.
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = " • ZS Quality",
-                            color = if (palette.isAmoled) Color.White.copy(alpha = 0.72f) else palette.accentLight,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
+                            text = outputDevice.name,
+                            color = if (outputDevice.isExternal) Color.White else Color.White.copy(alpha = 0.72f),
+                            fontSize = 12.5.sp,
+                            lineHeight = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                        if (state.streamMeta?.isZsQuality == true) {
+                            Text(
+                                text = "ZS Quality",
+                                color = if (palette.isAmoled) Color.White.copy(alpha = 0.55f) else palette.accentLight.copy(alpha = 0.85f),
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
                 IconButton(
