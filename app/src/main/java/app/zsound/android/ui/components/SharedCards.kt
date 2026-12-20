@@ -399,7 +399,7 @@ fun TrackCard(
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = track.artist,
+            text = track.artistLine,
             color = palette.textMuted,
             fontSize = 12.sp,
             maxLines = 1,
@@ -488,7 +488,7 @@ fun TrackRow(
                     Spacer(modifier = Modifier.width(4.dp))
                 }
                 val sub = buildString {
-                    append(track.artist)
+                    append(track.artistLine)
                     if (track.seconds > 0) {
                         append(" · ")
                         append(formatTime(track.seconds.toDouble()))

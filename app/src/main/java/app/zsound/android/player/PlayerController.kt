@@ -285,7 +285,8 @@ class PlayerController(
                 .build()
         }
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 350, 1_000)
+            // Deep reserve so a network drop does not cut the music (audio only: about 3 MB at 256 kbps).
+            .setBufferDurationsMs(30_000, 90_000, 350, 1_000)
             .build()
         return ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
@@ -355,7 +356,8 @@ class PlayerController(
     private fun startTicker() {
         scope.launch {
             while (true) {
-                delay(250)
+                // Fast ticks only while playing (crossfade timing); paused playback ticks slowly to save battery.
+                delay(if (_state.value.isPlaying) 250 else 1000)
                 runCatching {
                     val s = _state.value
                     if (s.current != null && activePlayer.playbackState != Player.STATE_IDLE) {
@@ -372,7 +374,10 @@ class PlayerController(
                                 lastWholeSecond = whole
                                 listenedSeconds++
                                 if (whole % 15 == 0) retryAttempt = 0 // playback is healthy again
-                                if (dur > 10 && posSec >= dur * 0.25) prefetchUpcoming()
+                                if (dur > 10 && posSec >= dur * 0.10 && prefetchedForTrackId != s.current.id) {
+                                    // Weak or metered network: start loading the next track earlier.
+                                    if (posSec >= dur * 0.25 || connectivity.isActiveNetworkMetered) prefetchUpcoming()
+                                }
                             }
                         }
                         _clock.update { prev ->
@@ -685,7 +690,7 @@ class PlayerController(
         val artUri = artworkUriOverride ?: track.thumbnail.takeIf { it.isNotEmpty() }?.let(Uri::parse)
         val meta = MediaMetadata.Builder()
             .setTitle(track.title)
-            .setArtist(track.artist)
+            .setArtist(track.artistLine)
             .setAlbumTitle(track.album.ifEmpty { _state.value.source?.title ?: "Zsound" })
             .setArtworkUri(artUri)
             .build()

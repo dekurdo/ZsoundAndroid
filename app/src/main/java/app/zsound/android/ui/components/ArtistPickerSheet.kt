@@ -301,7 +301,7 @@ fun TrackActionsBottomSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = track.artist,
+                        text = track.artistLine,
                         color = palette.textMuted,
                         fontSize = 13.sp,
                         maxLines = 1,

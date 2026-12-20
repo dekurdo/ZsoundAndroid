@@ -263,6 +263,10 @@ data class Track(
             val titleFeats = ArtistParser.extractFeaturedArtists(title).map { TrackArtist(name = it, browseId = null) }
             return ArtistParser.merge(primary, titleFeats)
         }
+
+    /** Every credited artist, featurings included, as Spotify shows them. */
+    val artistLine: String
+        get() = resolvedArtists.map { it.name }.ifEmpty { listOf(artist) }.joinToString(", ")
 }
 
 object AudioVersionFilter {

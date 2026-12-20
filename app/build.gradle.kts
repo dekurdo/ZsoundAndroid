@@ -13,17 +13,31 @@ android {
         applicationId = "app.zsound.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("ZS_VERSION_CODE")?.toIntOrNull()) ?: 17
-        versionName = System.getenv("ZS_VERSION_NAME") ?: "0.0.9"
+        versionCode = (System.getenv("ZS_VERSION_CODE")?.toIntOrNull()) ?: 18
+        versionName = System.getenv("ZS_VERSION_NAME") ?: "0.0.9.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Same key for every release, so an update installs over the old version and keeps its data.
+    val releaseKeystore = System.getenv("ZS_KEYSTORE_FILE")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storeType = "pkcs12"
+                storePassword = System.getenv("ZS_KEYSTORE_PASSWORD")
+                keyAlias = "zsound"
+                keyPassword = System.getenv("ZS_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

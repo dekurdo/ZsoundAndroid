@@ -445,7 +445,7 @@ fun FloatingMiniPlayer(
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Text(
-                            text = track.artist,
+                            text = track.artistLine,
                             color = palette.textMuted,
                             fontSize = 12.sp,
                             maxLines = 1,
