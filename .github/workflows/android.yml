@@ -37,7 +37,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="0.0.9.1"
+            VER="0.0.10"
           fi
           # Run numbers restarted at 1 with the repository move: stay above the published version codes.
           CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
@@ -90,10 +90,10 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Tous les artistes affichés partout (featurings compris, comme Spotify) : listes, mini-lecteur et notification
-            - Recommandations : environ 70 % d'artistes que tu écoutes et 30 % de découvertes
-            - Réseau faible ou mobile : réserve audio plus profonde et titre suivant préchargé plus tôt (10 % au lieu de 25 %)
-            - Affichage fluide jusqu'à 120 Hz sur les écrans compatibles
-            - Ticker de lecture ralenti à l'arrêt pour économiser la batterie
+            - Compte optionnel : connexion Apple ou Google, synchronisation légère des favoris, playlists, récents et réglages entre appareils (mode invité par défaut)
+            - Avatar en haut à droite et menu latéral Liquid Glass : stats d'écoute, récents, fil d'actualités, préférences
+            - Barre d'onglets à 3 onglets centrés (Accueil, Recherche, Bibliothèque) ; Réglages s'ouvrent depuis le menu
+            - ZS Quality : profils Naturel, ZS Signature et Basses profondes, limiteur à −1 dBTP et fondu anti-clic
+            - Lecteur plein écran : bleu Zsound uniquement sur les états actifs, périphérique sur une ligne avec badge ZS Quality
           files: Zsound-android.apk
           make_latest: true

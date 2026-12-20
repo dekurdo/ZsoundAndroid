@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("ZS_VERSION_CODE")?.toIntOrNull()) ?: 18
-        versionName = System.getenv("ZS_VERSION_NAME") ?: "0.0.9.1"
+        versionName = System.getenv("ZS_VERSION_NAME") ?: "0.0.10"
 
         // Optional account: Supabase URL + anon key from local.properties (never committed) or CI env.
         val localProps = Properties().apply {
