@@ -427,7 +427,8 @@ fun FullPlayerScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val highlight = if (palette.isAmoled) Color.White else palette.accentLight
+                // White at rest, signature blue only while active.
+                val highlight = palette.accentLight
                 val idle = Color.White.copy(alpha = 0.62f)
                 Row(
                     modifier = Modifier
@@ -442,7 +443,7 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = outputIcon(outputDevice.kind),
                         contentDescription = "Sortie audio",
-                        tint = if (outputDevice.isExternal) highlight else Color.White.copy(alpha = 0.72f),
+                        tint = if (outputDevice.isExternal) Color.White else Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -460,7 +461,7 @@ fun FullPlayerScreen(
                         if (state.streamMeta?.isZsQuality == true) {
                             Text(
                                 text = "ZS Quality",
-                                color = if (palette.isAmoled) Color.White.copy(alpha = 0.55f) else palette.accentLight.copy(alpha = 0.85f),
+                                color = palette.accentLight,
                                 fontSize = 10.5.sp,
                                 lineHeight = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -494,7 +495,7 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                         contentDescription = "File d'attente",
-                        tint = idle,
+                        tint = if (showQueueSheet) highlight else idle,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -859,8 +860,9 @@ private fun FullPlayerSeekSection(
             },
             valueRange = 0f..maxRange,
             colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
+                // Zsound signature blue: played part and thumb.
+                thumbColor = palette.accentLight,
+                activeTrackColor = palette.accentLight,
                 inactiveTrackColor = Color.White.copy(alpha = 0.20f)
             ),
             modifier = Modifier.fillMaxWidth()
@@ -1007,7 +1009,7 @@ private fun FullPlayerTransportBar(
                     Icon(
                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playing) "Pause" else "Lecture",
-                        tint = palette.bg,
+                        tint = Color.Black,
                         modifier = Modifier.size(38.dp)
                     )
                 }
