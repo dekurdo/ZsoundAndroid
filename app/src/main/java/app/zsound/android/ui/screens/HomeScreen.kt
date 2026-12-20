@@ -73,7 +73,6 @@ fun HomeScreen(
     offlineUi: OfflineUiSnapshot,
     bottomPadding: androidx.compose.ui.unit.Dp,
     palette: ZSPalette,
-    accountSession: app.zsound.android.data.AccountSession? = null,
     onOpenProfile: () -> Unit = {},
     onRefresh: () -> Unit,
     onDisableOffline: () -> Unit,
@@ -132,7 +131,6 @@ fun HomeScreen(
                         modifier = Modifier.weight(1f)
                     )
                     app.zsound.android.ui.components.ProfileAvatar(
-                        session = accountSession,
                         palette = palette,
                         size = 36.dp,
                         modifier = Modifier.clickable(onClick = onOpenProfile)

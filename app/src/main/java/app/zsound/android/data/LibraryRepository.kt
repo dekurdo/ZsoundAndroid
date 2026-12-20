@@ -96,16 +96,6 @@ class LibraryRepository(private val context: Context) {
     private val _prefs = MutableStateFlow(UserPrefs())
     val prefs: StateFlow<UserPrefs> = _prefs.asStateFlow()
 
-    /** Bumped on every local change (never on a cloud merge), so the account can sync it. */
-    private val _localChanges = MutableStateFlow(0L)
-    val localChanges: StateFlow<Long> = _localChanges.asStateFlow()
-    @Volatile private var applyingCloud = false
-    private val syncPrefs = context.getSharedPreferences("zs_sync", Context.MODE_PRIVATE)
-
-    /** Last local change of a setting: settings from the cloud win only when they are newer. */
-    val lastPrefsChangeAtMs: Long
-        get() = syncPrefs.getLong("prefsChangedAt", 0L)
-
     private object Keys {
         val THEME = stringPreferencesKey("zs.theme")
         val WIFI_QUALITY = stringPreferencesKey("zs.wifiQuality")
@@ -172,24 +162,6 @@ class LibraryRepository(private val context: Context) {
             scope.launch { persistLibrary(next) }
             next
         }
-        if (!applyingCloud) _localChanges.update { it + 1 }
-    }
-
-    /** Merges the cloud library into this one without duplicates (union of likes, playlists, saved, recents). */
-    fun mergeCloudBackup(remote: ZsoundPortableBackup, applyPreferences: Boolean) {
-        applyingCloud = true
-        try {
-            importPortableBackup(
-                remote.copy(playLog = emptyList(), preferences = remote.preferences.takeIf { applyPreferences })
-            )
-            mutateLibrary { cur ->
-                val seen = cur.playLog.mapTo(HashSet()) { "${it.track.id}|${it.atMs / 1000}" }
-                val extra = remote.playLog.filter { seen.add("${it.track.id}|${it.atMs / 1000}") }
-                cur.copy(playLog = (cur.playLog + extra).sortedBy { it.atMs }.takeLast(2000))
-            }
-        } finally {
-            applyingCloud = false
-        }
     }
 
     private fun persistLibrary(payload: LibraryPayload) {
@@ -203,10 +175,6 @@ class LibraryRepository(private val context: Context) {
     }
 
     fun updatePrefs(transform: (UserPrefs) -> UserPrefs) {
-        if (!applyingCloud) {
-            syncPrefs.edit().putLong("prefsChangedAt", System.currentTimeMillis()).apply()
-            _localChanges.update { it + 1 }
-        }
         _prefs.update { cur ->
             val next = transform(cur)
             scope.launch {

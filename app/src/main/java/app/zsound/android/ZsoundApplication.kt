@@ -22,8 +22,6 @@ class ZsoundApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var playerController: PlayerController
         private set
-    lateinit var accountManager: app.zsound.android.data.AccountManager
-        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -41,7 +39,6 @@ class ZsoundApplication : Application(), ImageLoaderFactory {
         offlineRepository = OfflineRepository(this)
         releaseRadarRepository = ReleaseRadarRepository(this)
         playerController = PlayerController(this, libraryRepository, offlineRepository)
-        accountManager = app.zsound.android.data.AccountManager(this, libraryRepository)
     }
 
     override fun onTrimMemory(level: Int) {

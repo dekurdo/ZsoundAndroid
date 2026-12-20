@@ -1,7 +1,6 @@
 package app.zsound.android
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -119,8 +118,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        vm.account.handleCallback(intent?.data)
-
         setContent {
             ZsoundAppRoot(
                 vm = vm,
@@ -129,18 +126,6 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        vm.account.handleCallback(intent.data)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        // Back in the foreground: light, silent sync when signed in.
-        vm.account.scheduleSync(1_000L)
     }
 }
 
@@ -173,7 +158,6 @@ private fun ZsoundAppRoot(
     val lyricsLoading by vm.lyricsLoading.collectAsState()
     val releaseRadarState by vm.releaseRadarState.collectAsState()
     val importState by vm.importState.collectAsState()
-    val accountState by vm.accountState.collectAsState()
     val profileDrawerOpen by vm.profileDrawerOpen.collectAsState()
 
     val palette = ZSPalette.forMode(prefs.themeMode)
@@ -435,7 +419,6 @@ private fun ZsoundAppRoot(
                         offlineUi = offlineUi,
                         bottomPadding = bottomClearance,
                         palette = palette,
-                        accountSession = accountState.session,
                         onOpenProfile = { vm.setProfileDrawerOpen(true) },
                         onRefresh = { vm.loadHome(forceRefresh = true) },
                         onDisableOffline = { vm.setOfflineMode(false) },
@@ -505,10 +488,6 @@ private fun ZsoundAppRoot(
                     )
                     RootTab.SETTINGS -> SettingsScreen(
                         prefs = prefs,
-                        accountState = accountState,
-                        onSignIn = { vm.signInWith(context, it) },
-                        onSyncNow = { vm.account.syncNowAsync() },
-                        onSignOut = { vm.account.signOut() },
                         updateState = updateState,
                         offlineCount = offlineEntries.size,
                         offlineBytes = offlineBytes,
@@ -595,7 +574,6 @@ private fun ZsoundAppRoot(
 
         ProfileDrawer(
             open = profileDrawerOpen,
-            session = accountState.session,
             palette = palette,
             onClose = { vm.setProfileDrawerOpen(false) },
             onOpenStats = { vm.openFromDrawer(NavDestination.ListeningStats) },

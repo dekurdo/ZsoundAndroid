@@ -1,5 +1,3 @@
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -17,14 +15,6 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("ZS_VERSION_CODE")?.toIntOrNull()) ?: 18
         versionName = System.getenv("ZS_VERSION_NAME") ?: "0.0.10"
-
-        // Optional account: Supabase URL + anon key from local.properties (never committed) or CI env.
-        val localProps = Properties().apply {
-            rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
-        }
-        fun supabase(key: String) = (localProps.getProperty(key) ?: System.getenv(key) ?: "").replace("\"", "")
-        buildConfigField("String", "SUPABASE_URL", "\"${supabase("SUPABASE_URL")}\"")
-        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${supabase("SUPABASE_ANON_KEY")}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

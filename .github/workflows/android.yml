@@ -60,8 +60,6 @@ jobs:
           ZS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ZS_VERSION_NAME: ${{ steps.ver.outputs.version }}
           ZS_VERSION_CODE: ${{ steps.ver.outputs.code }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: gradle testDebugUnitTest assembleRelease --no-daemon --stacktrace
 
       - name: Prepare Zsound-android.apk
@@ -90,7 +88,6 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Compte optionnel : connexion Apple ou Google, synchronisation légère des favoris, playlists, récents et réglages entre appareils (mode invité par défaut)
             - Avatar en haut à droite et menu latéral Liquid Glass : stats d'écoute, récents, fil d'actualités, préférences
             - Barre d'onglets à 3 onglets centrés (Accueil, Recherche, Bibliothèque) ; Réglages s'ouvrent depuis le menu
             - ZS Quality : profils Naturel, ZS Signature et Basses profondes, limiteur à −1 dBTP et fondu anti-clic

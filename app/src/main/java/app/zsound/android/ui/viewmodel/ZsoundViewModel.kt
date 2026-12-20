@@ -179,18 +179,12 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
 
     val libraryState: StateFlow<LibraryPayload> = repo.library
 
-    // Optional account + Liquid Glass profile menu
-    val account = app.accountManager
-    val accountState: StateFlow<app.zsound.android.data.AccountState> = account.state
+    // Liquid Glass profile menu
     private val _profileDrawerOpen = MutableStateFlow(false)
     val profileDrawerOpen: StateFlow<Boolean> = _profileDrawerOpen
 
     fun setProfileDrawerOpen(open: Boolean) {
         _profileDrawerOpen.value = open
-    }
-
-    fun signInWith(context: Context, provider: String) {
-        account.signInIntent(provider)?.let { intent -> runCatching { context.startActivity(intent) } }
     }
 
     /** Closes the drawer, then opens [dest] on top of the current tab. */
