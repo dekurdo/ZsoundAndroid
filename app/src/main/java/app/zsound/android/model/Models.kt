@@ -978,6 +978,12 @@ data class StreamMeta(
             return u.contains("FLAC") || u.contains("ALAC")
         }
 
+    val isZsQuality: Boolean
+        get() = effectiveQuality == AudioQuality.ZS || isLossless
+
+    val isCached: Boolean
+        get() = networkLabel == CACHE_LABEL
+
     val honestBadgeText: String
         get() = buildString {
             val khzText = if (sampleRate > 0) {
@@ -1001,6 +1007,10 @@ data class StreamMeta(
             if (requestedQuality == AudioQuality.AUTO) append(" (Auto)")
             append(" · $honestBadgeText")
         }
+
+    companion object {
+        const val CACHE_LABEL = "Cache local"
+    }
 }
 
 @Immutable

@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.zsound.android.model.StreamMeta
 import app.zsound.android.model.Track
 import app.zsound.android.model.sizedThumb
 import app.zsound.android.player.PlaybackClockState
@@ -123,8 +124,7 @@ fun FloatingGlassTabBar(
 
     GlassSurface(
         palette = palette,
-        cornerRadius = 30.dp,
-        pressGlow = if (isDragging) 1f else 0f,
+        cornerRadius = 31.dp,
         modifier = modifier
             .fillMaxWidth()
             .height(62.dp)
@@ -184,32 +184,15 @@ fun FloatingGlassTabBar(
                         scaleX = lensScaleX
                         scaleY = lensScaleY
                     }
-                    .clip(RoundedCornerShape(25.dp))
+                    .clip(CircleShape)
                     .background(
-                        Brush.verticalGradient(
-                            colors = if (isDragging) {
-                                listOf(
-                                    Color.White.copy(alpha = 0.26f),
-                                    palette.accent.copy(alpha = 0.26f),
-                                    Color.White.copy(alpha = 0.08f)
-                                )
-                            } else {
-                                listOf(
-                                    palette.accent.copy(alpha = 0.28f),
-                                    Color.White.copy(alpha = 0.09f)
-                                )
-                            }
-                        )
+                        if (palette.isAmoled) Color.White.copy(alpha = if (isDragging) 0.24f else 0.17f)
+                        else palette.accent.copy(alpha = if (isDragging) 0.38f else 0.28f)
                     )
                     .border(
-                        width = if (isDragging) 1.25.dp else 0.95.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = if (isDragging) 0.72f else 0.36f),
-                                palette.accentLight.copy(alpha = if (isDragging) 0.52f else 0.24f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(25.dp)
+                        width = 0.6.dp,
+                        color = if (palette.isAmoled) Color.White.copy(alpha = 0.14f) else palette.accentLight.copy(alpha = 0.26f),
+                        shape = CircleShape
                     )
             )
             Row(
@@ -260,8 +243,8 @@ fun FloatingGlassTabBar(
                         RootTab.SETTINGS -> if (isSelected) Icons.Filled.Settings else Icons.Outlined.Settings
                     }
                     val tint = when {
-                        isDragging && prox > 0.45f -> palette.accentLight
-                        isSelected -> palette.textPrimary
+                        isDragging && prox > 0.45f -> if (palette.isAmoled) Color.White else palette.accentLight
+                        isSelected -> Color.White
                         else -> palette.textMuted
                     }
                     Column(
@@ -315,7 +298,6 @@ fun OfflineModeBanner(
     GlassSurface(
         palette = palette,
         cornerRadius = 18.dp,
-        accentGlow = palette.accent,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -373,6 +355,7 @@ fun FloatingMiniPlayer(
     isLiked: Boolean,
     clockState: StateFlow<PlaybackClockState>,
     isOffline: Boolean = false,
+    streamMeta: StreamMeta? = null,
     localCoverFile: File? = null,
     palette: ZSPalette,
     onOpenFullPlayer: () -> Unit,
@@ -388,7 +371,7 @@ fun FloatingMiniPlayer(
 
     GlassSurface(
         palette = palette,
-        cornerRadius = 18.dp,
+        cornerRadius = 22.dp,
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { translationX = dragX.value }
@@ -429,7 +412,7 @@ fun FloatingMiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AsyncImage(
@@ -437,11 +420,11 @@ fun FloatingMiniPlayer(
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(palette.cardFillStrong)
                 )
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
@@ -452,7 +435,7 @@ fun FloatingMiniPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isOffline) {
+                        if (isOffline || streamMeta?.isCached == true) {
                             Icon(
                                 imageVector = Icons.Filled.DownloadDone,
                                 contentDescription = null,
@@ -466,8 +449,18 @@ fun FloatingMiniPlayer(
                             color = palette.textMuted,
                             fontSize = 12.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (streamMeta?.isZsQuality == true) {
+                            Text(
+                                text = " • ZS Quality",
+                                color = if (palette.isAmoled) Color.White.copy(alpha = 0.75f) else palette.accentLight,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
                 IconButton(
@@ -493,7 +486,7 @@ fun FloatingMiniPlayer(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(palette.cardFillStrong)
+                        .background(Color.White.copy(alpha = 0.08f))
                 ) {
                     AnimatedContent(
                         targetState = isPlaying,
@@ -540,11 +533,7 @@ private fun MiniPlayerProgressBar(
             modifier = Modifier
                 .fillMaxWidth(progress)
                 .fillMaxHeight()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(palette.accent, palette.accentLight)
-                    )
-                )
+                .background(if (palette.isAmoled) Color.White else palette.accentLight)
         )
     }
 }

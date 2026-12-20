@@ -77,7 +77,8 @@ data class UserPrefs(
     val eqPreset: EQPreset = EQPreset.FLAT,
     val eqBands: List<Double> = EQPreset.FLAT.bands,
     val bassBoostDb: Double = 0.0,
-    val audioCacheMaxMb: Int = 500
+    val audioCacheMaxMb: Int = 2048,
+    val zsQualityEnhancement: Boolean = true
 )
 
 class LibraryRepository(private val context: Context) {
@@ -112,6 +113,7 @@ class LibraryRepository(private val context: Context) {
         val EQ_BANDS = stringPreferencesKey("zs.eqBands")
         val BASS_BOOST = doublePreferencesKey("zs.bassBoost")
         val AUDIO_CACHE_MB = androidx.datastore.preferences.core.intPreferencesKey("zs.audioCacheMaxMb")
+        val ZS_QUALITY_ENHANCEMENT = booleanPreferencesKey("zs.zsQualityEnhancement")
     }
 
     init {
@@ -135,7 +137,8 @@ class LibraryRepository(private val context: Context) {
                 eqPreset = map[Keys.EQ_PRESET]?.let { runCatching { EQPreset.valueOf(it) }.getOrNull() } ?: EQPreset.FLAT,
                 eqBands = map[Keys.EQ_BANDS]?.split(",")?.mapNotNull { it.toDoubleOrNull() }?.takeIf { it.size == 6 } ?: EQPreset.FLAT.bands,
                 bassBoostDb = map[Keys.BASS_BOOST] ?: 0.0,
-                audioCacheMaxMb = map[Keys.AUDIO_CACHE_MB] ?: 500
+                audioCacheMaxMb = AudioDiskCache.normalizeCapMb(map[Keys.AUDIO_CACHE_MB] ?: AudioDiskCache.DEFAULT_MAX_MB),
+                zsQualityEnhancement = map[Keys.ZS_QUALITY_ENHANCEMENT] ?: true
             )
         }
     }
@@ -191,6 +194,7 @@ class LibraryRepository(private val context: Context) {
                         p[Keys.EQ_BANDS] = next.eqBands.joinToString(",")
                         p[Keys.BASS_BOOST] = next.bassBoostDb
                         p[Keys.AUDIO_CACHE_MB] = next.audioCacheMaxMb
+                        p[Keys.ZS_QUALITY_ENHANCEMENT] = next.zsQualityEnhancement
                     }
                 }
             }
@@ -409,7 +413,8 @@ class LibraryRepository(private val context: Context) {
                     eqEnabled = bp.eqEnabled ?: p.eqEnabled,
                     eqPreset = BackupManager.parseEQPreset(bp.eqPreset) ?: p.eqPreset,
                     eqBands = bp.eqBands?.takeIf { it.size == 6 } ?: p.eqBands,
-                    bassBoostDb = bp.bassBoostDb ?: p.bassBoostDb
+                    bassBoostDb = bp.bassBoostDb ?: p.bassBoostDb,
+                    zsQualityEnhancement = bp.zsQualityEnhancement ?: p.zsQualityEnhancement
                 )
             }
         }

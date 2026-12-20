@@ -17,7 +17,7 @@ data class ReleaseCheckResult(
 )
 
 object AppUpdater {
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/2dekur/zsandroid/releases/latest"
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/dekurdo/ZsoundAndroid/releases/latest"
 
     fun isNewerVersion(remote: String, current: String): Boolean {
         val rParts = remote.trim().removePrefix("v").split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }

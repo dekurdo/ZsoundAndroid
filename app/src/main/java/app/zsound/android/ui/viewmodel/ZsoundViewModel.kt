@@ -944,6 +944,10 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
         player.setNormalizeVolume(enabled)
     }
 
+    fun setZsQualityEnhancement(enabled: Boolean) {
+        repo.updatePrefs { it.copy(zsQualityEnhancement = enabled) }
+    }
+
     fun setAutoplay(enabled: Boolean) {
         repo.updatePrefs { it.copy(autoplay = enabled) }
     }
