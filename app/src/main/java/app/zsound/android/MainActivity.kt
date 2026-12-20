@@ -475,6 +475,7 @@ private fun ZsoundAppRoot(
                         onClearAudioCache = { vm.clearAudioCache() },
                         onNormalizeChange = { vm.setNormalizeVolume(it) },
                         onZsEnhancementChange = { vm.setZsQualityEnhancement(it) },
+                        onZsProfileChange = { vm.setZsQualityProfile(it) },
                         onAutoplayChange = { vm.setAutoplay(it) },
                         onCrossfadeChange = { vm.setCrossfade(it) },
                         onSpeedChange = { vm.setPlaybackSpeed(it) },
@@ -612,6 +613,9 @@ private fun ZsoundAppRoot(
                 playbackSpeed = prefs.playbackSpeed.toFloat(),
                 onSelectSpeed = { vm.setPlaybackSpeed(it) },
                 palette = palette,
+                streamInfo = playerState.streamMeta
+                    ?.takeIf { playerState.current?.id == actionTrack.id }
+                    ?.let { meta -> meta.honestBadgeText + if (meta.isCached) " · En cache" else "" },
                 onToggleLike = { vm.repo.toggleLike(actionTrack) },
                 onDownload = { vm.downloadTrack(actionTrack) },
                 onCancelDownload = { vm.cancelDownload(actionTrack.id) },

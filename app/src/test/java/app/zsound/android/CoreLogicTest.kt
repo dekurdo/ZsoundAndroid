@@ -38,6 +38,7 @@ import app.zsound.android.player.PlaybackClockState
 import app.zsound.android.player.PlayerUiState
 import app.zsound.android.player.ZsQualityAudioProcessor
 import app.zsound.android.player.ZsQualityDspMath
+import app.zsound.android.player.ZsQualityProfile
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
@@ -878,5 +879,25 @@ class CoreLogicTest {
         assertTrue(limited.all { abs(it) <= ZsQualityDspMath.LIMITER_CEILING + 0.001f })
         // Switched off: the samples go through untouched.
         assertTrue(run(enhance = false, gain = 1f).all { abs(abs(it) - 32_000 / 32_768f) < 0.0001f })
+    }
+
+    @Test
+    fun zsProfilesAndFadeIn() {
+        assertEquals(ZsQualityProfile.DEEP_BASS, ZsQualityProfile.fromKey("deep_bass"))
+        assertEquals(ZsQualityProfile.SIGNATURE, ZsQualityProfile.fromKey(null))
+        val processor = ZsQualityAudioProcessor().apply {
+            enhancementEnabled = true
+            profile = ZsQualityProfile.NATURAL
+        }
+        processor.configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+        val input = ByteBuffer.allocateDirect(4 * 2_000).order(ByteOrder.nativeOrder())
+        repeat(2_000) { input.putFloat(0.5f) }
+        input.flip()
+        processor.queueInput(input)
+        val out = processor.output.asFloatBuffer()
+        // 12 ms fade-in starts near silence, then the Natural profile leaves the level untouched.
+        assertTrue(out.get(0) < 0.01f)
+        assertEquals(0.5f, out.get(1_999), 0.001f)
     }
 }

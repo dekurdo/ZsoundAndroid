@@ -244,7 +244,10 @@ class PlayerController(
         scope.launch {
             library.prefs.collect { prefs ->
                 zsoundEq.apply(prefs.eqEnabled, prefs.eqBands, prefs.bassBoostDb)
-                processors.values.forEach { it.enhancementEnabled = prefs.zsQualityEnhancement }
+                processors.values.forEach {
+                    it.enhancementEnabled = prefs.zsQualityEnhancement
+                    it.profile = ZsQualityProfile.fromKey(prefs.zsQualityProfile)
+                }
             }
         }
         runCatching {
@@ -270,7 +273,10 @@ class PlayerController(
 
     private fun buildPlayer(): ExoPlayer {
         val dsFactory = AudioDiskCache.buildDataSourceFactory(YouTubeClient.PRODUCER_USER_AGENT)
-        val processor = ZsQualityAudioProcessor().also { it.enhancementEnabled = library.prefs.value.zsQualityEnhancement }
+        val processor = ZsQualityAudioProcessor().also {
+            it.enhancementEnabled = library.prefs.value.zsQualityEnhancement
+            it.profile = ZsQualityProfile.fromKey(library.prefs.value.zsQualityProfile)
+        }
         // 16-bit decoders go through the ZS float processor. FLAC / Hi-Res already decodes to float and is left untouched.
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(

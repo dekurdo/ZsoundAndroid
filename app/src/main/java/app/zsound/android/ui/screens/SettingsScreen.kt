@@ -89,6 +89,7 @@ fun SettingsScreen(
     onClearAudioCache: () -> Unit = {},
     onNormalizeChange: (Boolean) -> Unit,
     onZsEnhancementChange: (Boolean) -> Unit,
+    onZsProfileChange: (String) -> Unit,
     onAutoplayChange: (Boolean) -> Unit,
     onCrossfadeChange: (Int) -> Unit,
     onSpeedChange: (Float) -> Unit,
@@ -235,6 +236,32 @@ fun SettingsScreen(
                     palette = palette,
                     onCheckedChange = onZsEnhancementChange
                 )
+                if (prefs.zsQualityEnhancement) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        app.zsound.android.player.ZsQualityProfile.entries.forEach { profile ->
+                            val active = prefs.zsQualityProfile == profile.key
+                            Text(
+                                text = profile.title,
+                                color = if (active) Color.Black else palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (active) Color.White else palette.cardFill)
+                                    .border(0.7.dp, if (active) Color.Transparent else palette.edge, CircleShape)
+                                    .clickable { onZsProfileChange(profile.key) }
+                                    .padding(vertical = 8.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                }
                 HorizontalDivider(color = Color.White.copy(alpha = 0.06f), modifier = Modifier.padding(vertical = 8.dp))
                 ToggleRow(
                     title = "Normalisation du son",

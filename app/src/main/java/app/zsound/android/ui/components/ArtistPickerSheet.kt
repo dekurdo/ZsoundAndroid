@@ -252,6 +252,8 @@ fun TrackActionsBottomSheet(
     playbackSpeed: Float,
     onSelectSpeed: (Float) -> Unit,
     palette: ZSPalette,
+    /** Real stream format, shown when this track is the one playing. */
+    streamInfo: String? = null,
     onToggleLike: () -> Unit,
     onDownload: () -> Unit = {},
     onCancelDownload: () -> Unit = {},
@@ -307,6 +309,16 @@ fun TrackActionsBottomSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (streamInfo != null) {
+                        Text(
+                            text = streamInfo,
+                            color = palette.accentLight,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))

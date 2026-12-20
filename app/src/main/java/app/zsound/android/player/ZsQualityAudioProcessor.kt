@@ -16,11 +16,28 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** ZS Quality Enhancement tone profiles: gains in dB for [70 Hz low shelf, 300 Hz, 3.2 kHz, 11 kHz high shelf]. */
+enum class ZsQualityProfile(val key: String, val title: String, val gainsDb: DoubleArray) {
+    NATURAL("natural", "Naturel", doubleArrayOf(0.0, 0.0, 0.0, 0.0)),
+    SIGNATURE("signature", "ZS Signature", doubleArrayOf(1.25, -0.75, 0.75, 1.0)),
+    DEEP_BASS("deep_bass", "Basses profondes", doubleArrayOf(2.5, -0.75, 0.5, 0.8));
+
+    companion object {
+        fun fromKey(key: String?): ZsQualityProfile = entries.firstOrNull { it.key == key } ?: SIGNATURE
+    }
+}
+
 object ZsQualityDspMath {
-    /** -1 dBFS ceiling: leaves headroom for inter-sample (true) peaks. */
+    /** -1 dBTP ceiling; inter-sample peaks are estimated by 2x interpolation in the processor. */
     const val LIMITER_CEILING: Float = 0.891f
 
-    /** LUFS / ReplayGain linear multiplier clamped safely to [-12 dB, +6 dB]. */
+    /** Fade-in after a start or a seek, so the first samples never click. */
+    const val FADE_IN_SECONDS: Double = 0.012
+
+    /**
+     * LUFS / ReplayGain linear multiplier clamped safely to [-12 dB, +6 dB].
+     * YouTube's loudnessDb is measured against -14 LUFS, so this gain targets -14 LUFS (static per track: no pumping).
+     */
     fun lufsNormalizationGain(loudnessDb: Double?): Float {
         if (loudnessDb == null || !loudnessDb.isFinite()) return 1.0f
         val clampedDb = (-loudnessDb).coerceIn(-12.0, 6.0)
@@ -126,8 +143,9 @@ private class BiquadFilter {
 }
 
 /**
- * 16-bit or float PCM in, 32-bit float PCM out: subtle clarity EQ (+0.6 dB @ 55 Hz, +0.8 dB @ 3.2 kHz,
- * +1.2 dB @ 10 kHz), LUFS boost and an instant-attack limiter that never exceeds -1 dBFS.
+ * 16-bit or float PCM in, 32-bit float PCM out: ZS profile EQ (70 Hz, 300 Hz, 3.2 kHz, 11 kHz), LUFS boost,
+ * an instant-attack limiter at -1 dBTP and a 12 ms fade-in after each start or seek.
+ * With the enhancement off and no boost, samples pass through untouched (bit-perfect apart from the float conversion).
  */
 @OptIn(UnstableApi::class)
 class ZsQualityAudioProcessor : BaseAudioProcessor() {
@@ -136,28 +154,52 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
     /** LUFS boost (>= 1). Attenuation is applied by ExoPlayer.volume, so it never counts twice. */
     @Volatile var boost: Float = 1.0f
 
-    private val lowShelf = BiquadFilter()
+    @Volatile var profile: ZsQualityProfile = ZsQualityProfile.SIGNATURE
+
+    private val subShelf = BiquadFilter()
+    private val lowMid = BiquadFilter()
     private val presence = BiquadFilter()
     private val airShelf = BiquadFilter()
+    private var configuredProfile: ZsQualityProfile? = null
+    private var sampleRate = 48_000.0
 
     private var envelope = 0.0f
     private var releaseCoeff = 0.0025f
     private var channelCount = 2
+    /** Last three input samples per channel, for the inter-sample peak estimate. */
+    private var history = FloatArray(6)
+    private var fadeFrames = 1
+    private var fadePos = 0
+
+    private fun configureCurve(p: ZsQualityProfile) {
+        subShelf.configureLowShelf(70.0, p.gainsDb[0], sampleRate)
+        lowMid.configurePeaking(300.0, 1.0, p.gainsDb[1], sampleRate)
+        presence.configurePeaking(3_200.0, 1.0, p.gainsDb[2], sampleRate)
+        airShelf.configureHighShelf(11_000.0, p.gainsDb[3], sampleRate)
+        configuredProfile = p
+    }
+
+    private fun resetState() {
+        subShelf.reset(channelCount)
+        lowMid.reset(channelCount)
+        presence.reset(channelCount)
+        airShelf.reset(channelCount)
+        history = FloatArray(channelCount * 3)
+        envelope = 0.0f
+        fadePos = 0
+    }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT && inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         val sr = inputAudioFormat.sampleRate.toDouble().coerceAtLeast(8000.0)
+        sampleRate = sr
         channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
-        lowShelf.configureLowShelf(55.0, 0.6, sr)
-        presence.configurePeaking(3200.0, 1.0, 0.8, sr)
-        airShelf.configureHighShelf(10_000.0, 1.2, sr)
-        lowShelf.reset(channelCount)
-        presence.reset(channelCount)
-        airShelf.reset(channelCount)
+        configureCurve(profile)
+        resetState()
         releaseCoeff = (1.0 - exp(-1.0 / (0.085 * sr))).toFloat()
-        envelope = 0.0f
+        fadeFrames = (sr * ZsQualityDspMath.FADE_IN_SECONDS).toInt().coerceAtLeast(1)
         return AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, inputAudioFormat.channelCount, C.ENCODING_PCM_FLOAT)
     }
 
@@ -169,17 +211,25 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
         val enhance = enhancementEnabled
         val gain = boost
         val limit = enhance || gain > 1.001f
+        val p = profile
+        if (enhance && p != configuredProfile) configureCurve(p)
         val out = replaceOutputBuffer(samples * 4)
         for (i in 0 until samples) {
             val ch = i % channelCount
             var s = (if (isFloat) inputBuffer.float else inputBuffer.short / 32768f) * gain
             if (enhance) {
-                s = airShelf.process(presence.process(lowShelf.process(s, ch), ch), ch)
+                s = airShelf.process(presence.process(lowMid.process(subShelf.process(s, ch), ch), ch), ch)
             }
             if (limit) {
-                val ax = abs(s)
-                envelope = maxOf(ax, envelope + releaseCoeff * (ax - envelope))
+                // 2x interpolated midpoint between the two previous samples approximates the true (inter-sample) peak.
+                val h = ch * 3
+                val mid = (-history[h + 2] + 9f * history[h + 1] + 9f * history[h] - s) / 16f
+                history[h + 2] = history[h + 1]; history[h + 1] = history[h]; history[h] = s
+                val peak = maxOf(abs(s), abs(mid))
+                envelope = maxOf(peak, envelope + releaseCoeff * (peak - envelope))
                 if (envelope > ZsQualityDspMath.LIMITER_CEILING) s *= ZsQualityDspMath.LIMITER_CEILING / envelope
+                if (fadePos < fadeFrames) s *= (fadePos + 1).toFloat() / fadeFrames
+                if (ch == channelCount - 1 && fadePos < fadeFrames) fadePos++
             }
             out.putFloat(s)
         }
@@ -187,10 +237,7 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        lowShelf.reset(channelCount)
-        presence.reset(channelCount)
-        airShelf.reset(channelCount)
-        envelope = 0.0f
+        resetState()
     }
 }
 
