@@ -98,6 +98,14 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        // Run at the screen's highest refresh rate (120 Hz where available) at the current resolution.
+        @Suppress("DEPRECATION")
+        val screen = windowManager.defaultDisplay
+        screen.supportedModes
+            .filter { it.physicalWidth == screen.mode.physicalWidth && it.physicalHeight == screen.mode.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+            ?.let { best -> window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId } }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 this,

@@ -282,7 +282,8 @@ object RecommendationEngine {
         val fRef = intArrayOf(fIdx)
         val dRef = intArrayOf(dIdx)
         while (out.size < limit && (fRef[0] < familiar.size || dRef[0] < discovery.size)) {
-            val preferDiscovery = (step % 5 == 2 || step % 5 == 4)
+            // About 70 % familiar artists and 30 % discoveries (slots 3, 6 and 9 of every 10).
+            val preferDiscovery = step % 10 == 3 || step % 10 == 6 || step % 10 == 9
             val chosen = if (preferDiscovery) {
                 popNext(discovery, dRef) ?: popNext(familiar, fRef)
             } else {
