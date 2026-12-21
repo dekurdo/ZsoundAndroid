@@ -37,7 +37,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="0.0.10.1"
+            VER="0.0.10.2"
           fi
           # Run numbers restarted at 1 with the repository move: stay above the published version codes.
           CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
@@ -88,10 +88,9 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Sons officiels : chaque titre est joué dans sa version « Titre » officielle, comme sur YouTube Music, à sa vraie durée
-            - File d'attente complète : titres ajoutés en priorité, glisser-déposer, balayage pour retirer, bouton Tout effacer
-            - Glisser un titre vers la droite pour l'ajouter à la file d'attente
-            - Plus de minutes de blanc en fin de morceau
-            - Connexion et synchronisation cloud retirées : tout reste sur l'appareil (sauvegarde et export JSON inchangés)
+            - Enchaînement sans coupure entre les titres (fondu enchaîné à 0)
+            - Démarrage plus rapide : le titre suivant est préchargé, et la version officielle de chaque clip est mémorisée sur l'appareil
+            - Fin de morceau plus précise : le silence en fin de piste est passé, et le compteur arrive à 0:00
+            - Corrigé : attente inutile au lancement d'un clip, durée erronée ou son mélangé après une lecture depuis le cache
           files: Zsound-android.apk
           make_latest: true
