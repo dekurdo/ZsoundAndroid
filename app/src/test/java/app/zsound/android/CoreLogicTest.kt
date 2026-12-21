@@ -931,6 +931,23 @@ class CoreLogicTest {
     }
 
     @Test
+    fun clipResolvesToItsOfficialSong() {
+        fun row(id: String, type: String) =
+            """{"videoId":"$id","navigationEndpoint":{"watchEndpoint":{"watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"$type"}}}}}"""
+        fun next(items: String) = JSONObject(
+            """{"contents":{"singleColumnMusicWatchNextResultsRenderer":{"tabbedRenderer":{"watchNextTabbedResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"musicQueueRenderer":{"content":{"playlistPanelRenderer":{"contents":[$items]}}}}}}]}}}}}"""
+        )
+        // YouTube Music pairs the clip with its official song (Titre / Vidéo switch).
+        val paired = next(
+            """{"playlistPanelVideoWrapperRenderer":{"primaryRenderer":{"playlistPanelVideoRenderer":${row("clip1", "MUSIC_VIDEO_TYPE_OMV")}},"counterpart":[{"counterpartRenderer":{"playlistPanelVideoRenderer":${row("song1", "MUSIC_VIDEO_TYPE_ATV")}}}]}}"""
+        )
+        assertEquals("song1", YouTubeClient.officialSongId(paired, "clip1"))
+        assertEquals("song1", YouTubeClient.officialSongId(paired, "song1"))
+        val lone = next("""{"playlistPanelVideoRenderer":${row("ugc1", "MUSIC_VIDEO_TYPE_UGC")}}""")
+        assertNull(YouTubeClient.officialSongId(lone, "ugc1"))
+    }
+
+    @Test
     fun realLengthIsKeptAndLongStreamsAskForOfficialAudio() {
         // The real length is never shortened.
         assertEquals(237.0, ZsTrackDuration.resolve(164, 237.0, null), 0.0)

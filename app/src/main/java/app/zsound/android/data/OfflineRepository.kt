@@ -215,8 +215,9 @@ class OfflineRepository(private val context: Context) {
         val safeId = safeFileId(tid)
         val partFile = File(offlineDir, "$safeId.part")
         return try {
-            var streamTid = tid
-            if (AudioVersionFilter.isExplicitClip(track)) {
+            // Same official song as playback: YouTube Music's Titre / Vidéo pairing first.
+            var streamTid = YouTubeClient.officialSongId(tid) ?: tid
+            if (streamTid == tid && AudioVersionFilter.isExplicitClip(track)) {
                 YouTubeClient.findStudioVersion(track)?.let { streamTid = it.id }
             }
             val resolved = YouTubeClient.resolveAudio(streamTid)

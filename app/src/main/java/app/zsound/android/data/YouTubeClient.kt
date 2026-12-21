@@ -67,6 +67,7 @@ object YouTubeClient {
     private val searchMemCache = ConcurrentHashMap<String, CachedEntry<SearchResults>>()
     private val artistMemCache = ConcurrentHashMap<String, CachedEntry<ArtistPage>>()
     private val studioUpgradeCache = ConcurrentHashMap<String, CachedEntry<String>>()
+    private val officialSongCache = ConcurrentHashMap<String, CachedEntry<String>>()
     @Volatile
     private var newReleasesCache: CachedEntry<List<CollectionItem>>? = null
     private val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -817,23 +818,12 @@ object YouTubeClient {
             put("isAudioOnly", true)
         }
         val json = postMusic("next", body) ?: return emptyList()
-        val tabs = json.optJSONObject("contents")
-            ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
-            ?.optJSONObject("tabbedRenderer")
-            ?.optJSONObject("watchNextTabbedResultsRenderer")
-            ?.optJSONArray("tabs") ?: return emptyList()
-        val contents = tabs.optJSONObject(0)
-            ?.optJSONObject("tabRenderer")
-            ?.optJSONObject("content")
-            ?.optJSONObject("musicQueueRenderer")
-            ?.optJSONObject("content")
-            ?.optJSONObject("playlistPanelRenderer")
-            ?.optJSONArray("contents") ?: return emptyList()
         val keepSeed = listId.startsWith("RDEM")
         val out = mutableListOf<Track>()
-        for (i in 0 until contents.length()) {
-            val item = contents.optJSONObject(i)?.optJSONObject("playlistPanelVideoRenderer") ?: continue
-            parsePanelItem(item)?.let { tr ->
+        for (item in panelItems(json)) {
+            // Rows paired Titre / Vidéo by YouTube Music give their official song, like the YouTube Music app.
+            val row = officialRow(panelRows(item)) ?: continue
+            parsePanelItem(row)?.let { tr ->
                 if (keepSeed || tr.id != videoId) out.add(tr)
             }
         }
@@ -1137,6 +1127,72 @@ object YouTubeClient {
     private fun watchEndpointOf(r: JSONObject?): JSONObject? =
         (r?.optJSONObject("navigationEndpoint") ?: r?.optJSONObject("onTap"))
             ?.optJSONObject("watchEndpoint")
+
+    // Official song ("Titre"), as YouTube Music pairs it with the clip ("Vidéo")
+
+    internal fun panelItems(json: JSONObject?): List<JSONObject> {
+        val contents = json?.optJSONObject("contents")
+            ?.optJSONObject("singleColumnMusicWatchNextResultsRenderer")
+            ?.optJSONObject("tabbedRenderer")
+            ?.optJSONObject("watchNextTabbedResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicQueueRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("playlistPanelRenderer")
+            ?.optJSONArray("contents") ?: return emptyList()
+        return (0 until contents.length()).mapNotNull { contents.optJSONObject(it) }
+    }
+
+    /** Every version of one queue row: a plain row, or the song and its clip when YouTube Music pairs them. */
+    internal fun panelRows(item: JSONObject): List<JSONObject> {
+        item.optJSONObject("playlistPanelVideoRenderer")?.let { return listOf(it) }
+        val wrapper = item.optJSONObject("playlistPanelVideoWrapperRenderer") ?: return emptyList()
+        val primary = wrapper.optJSONObject("primaryRenderer")?.optJSONObject("playlistPanelVideoRenderer")
+        val counterparts = wrapper.optJSONArray("counterpart")?.let { arr ->
+            (0 until arr.length()).mapNotNull {
+                arr.optJSONObject(it)?.optJSONObject("counterpartRenderer")?.optJSONObject("playlistPanelVideoRenderer")
+            }
+        }.orEmpty()
+        return listOfNotNull(primary) + counterparts
+    }
+
+    /** The official song (MUSIC_VIDEO_TYPE_ATV) among the versions of a row, else its first version. */
+    internal fun officialRow(rows: List<JSONObject>): JSONObject? = rows.firstOrNull { isOfficialSongRow(it) } ?: rows.firstOrNull()
+
+    private fun isOfficialSongRow(row: JSONObject): Boolean =
+        musicVideoType(row.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")) == "MUSIC_VIDEO_TYPE_ATV"
+
+    /**
+     * Official song id for [seedId] in a `next` response: the seed itself when it is the song, its paired song
+     * when it is a clip, null when YouTube Music has no official song for it.
+     */
+    internal fun officialSongId(json: JSONObject?, seedId: String): String? {
+        for (item in panelItems(json)) {
+            val rows = panelRows(item)
+            if (rows.none { it.optString("videoId") == seedId }) continue
+            return rows.firstOrNull { isOfficialSongRow(it) }?.optString("videoId")?.takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
+
+    /** The official song YouTube Music plays for [videoId] (same Titre / Vidéo pairing as its app). Cached. */
+    suspend fun officialSongId(videoId: String): String? {
+        val now = System.currentTimeMillis()
+        officialSongCache[videoId]?.takeIf { it.expiresAtMs > now }?.let { return it.value.ifEmpty { null } }
+        val body = JSONObject().apply {
+            put("context", webContext())
+            put("videoId", videoId)
+            put("isAudioOnly", true)
+        }
+        val json = runCatching { postMusic("next", body) }.getOrNull() ?: return null
+        val official = officialSongId(json, videoId)
+        if (officialSongCache.size > 400) officialSongCache.clear()
+        officialSongCache[videoId] = CachedEntry(official.orEmpty(), now + if (official == null) 600_000L else 6 * 3_600_000L)
+        return official
+    }
 
     private fun musicVideoType(watch: JSONObject?): String? =
         watch?.optJSONObject("watchEndpointMusicSupportedConfigs")

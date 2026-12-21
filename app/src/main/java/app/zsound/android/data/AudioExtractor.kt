@@ -254,15 +254,25 @@ object ZsoundAudioExtractor {
             }
         }
         var targetId = upgradedIds[track.id] ?: track.id
-        if (targetId == track.id && AudioVersionFilter.isExplicitClip(track)) {
-            YouTubeClient.findStudioVersion(track)?.let { studio ->
-                targetId = studio.id
-                upgradedIds[track.id] = targetId
+        var confirmedSong = false
+        if (targetId == track.id) {
+            // YouTube Music's own Titre / Vidéo pairing: the official song, exactly as its app plays it.
+            val song = YouTubeClient.officialSongId(track.id)
+            when {
+                song != null && song != track.id -> {
+                    targetId = song
+                    upgradedIds[track.id] = song
+                }
+                song != null -> confirmedSong = true
+                AudioVersionFilter.isExplicitClip(track) -> YouTubeClient.findStudioVersion(track)?.let { studio ->
+                    targetId = studio.id
+                    upgradedIds[track.id] = targetId
+                }
             }
         }
         var stream = resolve(targetId, bypassCache)
-        // Longer than the song itself (clip or upload with extra minutes): play the official audio instead.
-        if (targetId == track.id && ZsTrackDuration.needsOfficialAudio(track.seconds, stream.durationSeconds)) {
+        // No pairing known and longer than the song itself: look for the official audio of the same length.
+        if (targetId == track.id && !confirmedSong && ZsTrackDuration.needsOfficialAudio(track.seconds, stream.durationSeconds)) {
             YouTubeClient.findStudioVersion(track, matchingLength = true)?.let { official ->
                 runCatching { resolve(official.id, bypassCache) }.getOrNull()?.let { officialStream ->
                     targetId = official.id
