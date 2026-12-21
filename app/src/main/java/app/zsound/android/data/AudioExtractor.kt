@@ -6,12 +6,16 @@ import app.zsound.android.model.AudioQuality
 import app.zsound.android.model.AudioVersionFilter
 import app.zsound.android.model.ResolvedStream
 import app.zsound.android.model.Track
+import android.content.Context
+import android.content.SharedPreferences
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -22,6 +26,50 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+/** Official song ("Titre") that plays for each track, kept on the device: a known clip needs no lookup at all. */
+object ZsOfficialAudio {
+    data class Ref(val id: String, val seconds: Double)
+
+    private const val LIMIT = 3000
+    private val refs = ConcurrentHashMap<String, Ref>()
+
+    @Volatile
+    private var prefs: SharedPreferences? = null
+
+    fun init(context: Context) {
+        val p = context.getSharedPreferences("zs_official_audio", Context.MODE_PRIVATE)
+        prefs = p
+        p.all.forEach { (trackId, value) -> decode(value as? String)?.let { refs[trackId] = it } }
+    }
+
+    internal fun decode(raw: String?): Ref? {
+        val id = raw?.substringBefore('|')?.takeIf { it.isNotEmpty() } ?: return null
+        return Ref(id, raw.substringAfter('|', "").toDoubleOrNull() ?: 0.0)
+    }
+
+    fun ref(trackId: String): Ref? = refs[trackId]
+
+    /** Id of the audio that really plays for this track. */
+    fun idFor(trackId: String): String = refs[trackId]?.id ?: trackId
+
+    /** Exact length of the official song when it replaces the track's own audio, else 0. */
+    fun replacedSeconds(trackId: String): Double = refs[trackId]?.takeIf { it.id != trackId }?.seconds ?: 0.0
+
+    fun remember(trackId: String, id: String, seconds: Double) {
+        val value = Ref(id, seconds)
+        if (refs[trackId] == value) return
+        // shortcut: drops everything at the cap, switch to LRU if lookups after a purge become noticeable
+        if (refs.size >= LIMIT) clear()
+        refs[trackId] = value
+        prefs?.edit()?.putString(trackId, "$id|$seconds")?.apply()
+    }
+
+    fun clear() {
+        refs.clear()
+        prefs?.edit()?.clear()?.apply()
+    }
+}
 
 /**
  * Maison yt-dlp-inspired audio extractor for Android.
@@ -44,15 +92,6 @@ object ZsoundAudioExtractor {
         val origin: String,
         val extra: Map<String, Any>,
         val sendVisitor: Boolean = false
-    )
-
-    data class TrackMetadataSnapshot(
-        val videoId: String,
-        val title: String,
-        val artist: String,
-        val thumbnail: String,
-        val durationSeconds: Double?,
-        val savedAtMs: Long
     )
 
     private val clientProfiles = listOf(
@@ -138,8 +177,7 @@ object ZsoundAudioExtractor {
         .build()
 
     private val streamCache = ConcurrentHashMap<String, ResolvedStream>()
-    private val metadataCache = ConcurrentHashMap<String, TrackMetadataSnapshot>()
-    private val upgradedIds = ConcurrentHashMap<String, String>()
+    private val officialLookups = ConcurrentHashMap<String, Deferred<ResolvedStream?>>()
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<ResolvedStream>>()
     private val diskCodec = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
     private val refreshScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
@@ -190,7 +228,8 @@ object ZsoundAudioExtractor {
                         },
                         loudnessDb = v.loudnessDb,
                         expiresAtMs = v.expiresAtMs,
-                        durationSeconds = v.durationSeconds
+                        durationSeconds = v.durationSeconds,
+                        videoId = k
                     )
                 }
             }
@@ -232,82 +271,80 @@ object ZsoundAudioExtractor {
 
     fun clearCache() {
         streamCache.clear()
-        metadataCache.clear()
-        upgradedIds.clear()
+        ZsOfficialAudio.clear()
         runCatching { diskCacheFile?.delete() }
     }
 
     fun evict(videoId: String) {
         streamCache.remove(videoId)
-        upgradedIds[videoId]?.let { streamCache.remove(it) }
+        streamCache.remove(ZsOfficialAudio.idFor(videoId))
     }
 
-    fun wasUpgradedToOfficial(trackId: String): Boolean = upgradedIds.containsKey(trackId)
+    /**
+     * Audio of [track]: its official song when YouTube Music has one. [urgent] (the user is waiting) gives a slow
+     * lookup 0.8 s after the track's own stream is ready, then plays that one; the answer is kept for next time.
+     */
+    suspend fun resolve(track: Track, bypassCache: Boolean = false, urgent: Boolean = false): ResolvedStream {
+        ZsOfficialAudio.ref(track.id)?.let { return resolve(it.id, bypassCache) }
+        // Outside the caller's scope on purpose: a clip's own stream must never hold back its official song.
+        val own = refreshScope.async { resolve(track.id, bypassCache) }
+        val lookup = officialLookup(track, own)
+        val official = if (urgent) firstAnswer(lookup, own, graceMs = 800L) else lookup.await()
+        return official ?: own.await()
+    }
 
-    suspend fun resolve(track: Track, bypassCache: Boolean = false): Pair<ResolvedStream, Boolean> {
-        val now = System.currentTimeMillis()
-        if (!bypassCache) {
-            streamCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { hit ->
-                if (hit.expiresAtMs - now < REFRESH_MARGIN_MS) {
-                    val refreshId = upgradedIds[track.id] ?: track.id
-                    refreshScope.launch { runCatching { resolve(refreshId, bypassCache = true) } }
-                }
-                return itOrRefresh(hit, upgradedIds.containsKey(track.id))
-            }
-        }
-        var targetId = upgradedIds[track.id] ?: track.id
-        var confirmedSong = false
-        var prefetched: ResolvedStream? = null
-        if (targetId == track.id) {
-            // No added delay: the track's own stream loads while YouTube Music's Titre / Vidéo pairing is asked.
-            coroutineScope {
-                val direct = async { runCatching { resolve(track.id, bypassCache) }.getOrNull() }
-                val song = YouTubeClient.officialSongId(track.id)
-                val studio = if (song == null && AudioVersionFilter.isExplicitClip(track)) YouTubeClient.findStudioVersion(track) else null
-                when {
-                    song != null && song != track.id -> {
-                        targetId = song
-                        upgradedIds[track.id] = song
-                        direct.cancel()
-                    }
-                    studio != null -> {
-                        targetId = studio.id
-                        upgradedIds[track.id] = targetId
-                        direct.cancel()
-                    }
-                    else -> {
-                        confirmedSong = song != null
-                        prefetched = direct.await()
-                    }
+    private fun officialLookup(track: Track, own: Deferred<ResolvedStream>): Deferred<ResolvedStream?> {
+        val lookup = officialLookups.computeIfAbsent(track.id) {
+            refreshScope.async(start = CoroutineStart.LAZY) {
+                try {
+                    runCatching { findOfficial(track, own) }.getOrNull()
+                } finally {
+                    officialLookups.remove(track.id)
                 }
             }
         }
-        var stream = prefetched ?: resolve(targetId, bypassCache)
-        // No pairing known and longer than the song itself: look for the official audio of the same length.
-        if (targetId == track.id && !confirmedSong && ZsTrackDuration.needsOfficialAudio(track.seconds, stream.durationSeconds)) {
-            YouTubeClient.findStudioVersion(track, matchingLength = true)?.let { official ->
-                runCatching { resolve(official.id, bypassCache) }.getOrNull()?.let { officialStream ->
-                    targetId = official.id
-                    upgradedIds[track.id] = targetId
-                    stream = officialStream
-                }
+        lookup.start()
+        return lookup
+    }
+
+    /** Official song's stream, or null when the track's own audio is the right one (or nothing better exists). */
+    private suspend fun findOfficial(track: Track, own: Deferred<ResolvedStream>): ResolvedStream? {
+        var id = YouTubeClient.officialSongId(track.id)
+        if (id == track.id) {
+            ZsOfficialAudio.remember(track.id, track.id, 0.0)
+            return null
+        }
+        if (id == null && AudioVersionFilter.isExplicitClip(track)) id = YouTubeClient.findStudioVersion(track)?.id
+        if (id == null) {
+            // No pairing known and longer than the song itself: look for the official audio of the same length.
+            val ownSeconds = runCatching { own.await() }.getOrNull()?.durationSeconds
+            if (ZsTrackDuration.needsOfficialAudio(track.seconds, ownSeconds)) {
+                id = YouTubeClient.findStudioVersion(track, matchingLength = true)?.id
             }
         }
-        if (targetId != track.id) {
-            putStream(track.id, stream)
+        if (id == null || id == track.id) return null
+        val stream = resolve(id)
+        ZsOfficialAudio.remember(track.id, id, stream.durationSeconds ?: 0.0)
+        return stream
+    }
+
+    /** The lookup's answer, or null once [graceMs] have passed after the track's own stream became ready. */
+    private suspend fun firstAnswer(
+        lookup: Deferred<ResolvedStream?>,
+        own: Deferred<ResolvedStream>,
+        graceMs: Long
+    ): ResolvedStream? {
+        val deadline = refreshScope.async {
+            if (runCatching { own.await() }.isSuccess) delay(graceMs) else lookup.join()
         }
-        if (metadataCache.size >= MAX_CACHE_ENTRIES) {
-            metadataCache.entries.sortedBy { it.value.savedAtMs }.take(24).forEach { metadataCache.remove(it.key) }
+        return try {
+            select<ResolvedStream?> {
+                lookup.onAwait { it }
+                deadline.onAwait { null }
+            }
+        } finally {
+            deadline.cancel()
         }
-        metadataCache[track.id] = TrackMetadataSnapshot(
-            videoId = targetId,
-            title = AudioVersionFilter.cleanTitle(track.title),
-            artist = track.artist,
-            thumbnail = track.thumbnail,
-            durationSeconds = stream.durationSeconds ?: track.seconds.takeIf { it > 0 }?.toDouble(),
-            savedAtMs = now
-        )
-        return stream to (targetId != track.id)
     }
 
     suspend fun resolve(videoId: String, bypassCache: Boolean = false): ResolvedStream = withContext(Dispatchers.IO) {
@@ -330,7 +367,7 @@ object ZsoundAudioExtractor {
         }
 
         try {
-            val resolved = fetchBestNativeStream(videoId)
+            val resolved = fetchBestNativeStream(videoId).copy(videoId = videoId)
             putStream(videoId, resolved)
             deferred.complete(resolved)
             resolved
@@ -353,8 +390,6 @@ object ZsoundAudioExtractor {
         streamCache[key] = stream
         saveDiskCacheAsync()
     }
-
-    private fun itOrRefresh(stream: ResolvedStream, upgraded: Boolean): Pair<ResolvedStream, Boolean> = stream to upgraded
 
     private fun fetchBestNativeStream(videoId: String): ResolvedStream {
         var best: ResolvedStream? = null

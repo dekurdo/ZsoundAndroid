@@ -260,6 +260,11 @@ object AudioDiskCache {
         return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
+    /** Drops the downloads of tracks that left the queue or are no longer next. [keep] holds audio ids. */
+    fun cancelPrefetchesExcept(keep: Set<String>) {
+        prefetchJobs.forEach { (key, job) -> if (key.substringBefore('#') !in keep) job.cancel() }
+    }
+
     fun cancelBackgroundPrefetches() {
         prefetchJobs.values.forEach { it.cancel() }
         prefetchJobs.clear()

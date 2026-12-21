@@ -85,7 +85,6 @@ object YouTubeClient {
         artistMemCache.clear()
         studioUpgradeCache.clear()
         newReleasesCache = null
-        ZsoundAudioExtractor.clearCache()
     }
 
     private fun artistDiskFile(id: String): File? {
@@ -1180,6 +1179,7 @@ object YouTubeClient {
 
     /** The official song YouTube Music plays for [videoId] (same Titre / Vidéo pairing as its app). Cached. */
     suspend fun officialSongId(videoId: String): String? {
+        ZsOfficialAudio.ref(videoId)?.let { return it.id }
         val now = System.currentTimeMillis()
         officialSongCache[videoId]?.takeIf { it.expiresAtMs > now }?.let { return it.value.ifEmpty { null } }
         val body = JSONObject().apply {

@@ -34,8 +34,8 @@ object ZsQualityDspMath {
     /** Fade-in after a start or a seek, so the first samples never click. */
     const val FADE_IN_SECONDS: Double = 0.012
 
-    /** -60 dBFS: below this, a sample counts as digital silence for the silent-tail detector. */
-    const val SILENCE_THRESHOLD: Float = 0.001f
+    /** -55 dBFS RMS: below this, a buffer counts as silence for the silent-tail detector. */
+    const val SILENCE_THRESHOLD: Float = 0.00178f
 
     /**
      * LUFS / ReplayGain linear multiplier clamped safely to [-12 dB, +6 dB].
@@ -147,7 +147,7 @@ private class BiquadFilter {
 
 /**
  * 16-bit or float PCM in, 32-bit float PCM out: ZS profile EQ (70 Hz, 300 Hz, 3.2 kHz, 11 kHz), LUFS boost,
- * an instant-attack limiter at -1 dBTP and a 12 ms fade-in after each start or seek.
+ * an instant-attack limiter at -1 dBTP and a 12 ms fade-in after each start or seek (none between two gapless tracks).
  * With the enhancement off and no boost, samples pass through untouched (bit-perfect apart from the float conversion).
  */
 @OptIn(UnstableApi::class)
@@ -157,9 +157,15 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
     /** LUFS boost (>= 1). Attenuation is applied by ExoPlayer.volume, so it never counts twice. */
     @Volatile var boost: Float = 1.0f
 
+    /** Boost of the track queued behind the current one: takes over exactly on its first sample. */
+    @Volatile var nextBoost: Float? = null
+
+    /** The stream ended without a seek: what follows is played gapless, so no fade-in is added. */
+    private var endOfStream = false
+
     @Volatile var profile: ZsQualityProfile = ZsQualityProfile.SIGNATURE
 
-    /** Seconds of continuous digital silence (below -60 dBFS) just decoded, so the player can skip a silent tail. */
+    /** Seconds of continuous silence (below -55 dBFS RMS) just decoded, so the player can skip a silent tail. */
     @Volatile var trailingSilenceSec: Double = 0.0
         private set
     private var silentFrames = 0L
@@ -222,11 +228,11 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
         val p = profile
         if (enhance && p != configuredProfile) configureCurve(p)
         val out = replaceOutputBuffer(samples * 4)
-        var loud = false
+        var energy = 0f
         for (i in 0 until samples) {
             val ch = i % channelCount
             val input = if (isFloat) inputBuffer.float else inputBuffer.short / 32768f
-            if (!loud && abs(input) > ZsQualityDspMath.SILENCE_THRESHOLD) loud = true
+            energy += input * input
             var s = input * gain
             if (enhance) {
                 s = airShelf.process(presence.process(lowMid.process(subShelf.process(s, ch), ch), ch), ch)
@@ -245,12 +251,23 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
             out.putFloat(s)
         }
         out.flip()
-        silentFrames = if (loud) 0L else silentFrames + samples / channelCount
+        val silent = energy <= samples * ZsQualityDspMath.SILENCE_THRESHOLD * ZsQualityDspMath.SILENCE_THRESHOLD
+        silentFrames = if (silent) silentFrames + samples / channelCount else 0L
         trailingSilenceSec = silentFrames / sampleRate
+    }
+
+    override fun onQueueEndOfStream() {
+        endOfStream = true
     }
 
     override fun onFlush() {
         resetState()
+        if (endOfStream) {
+            endOfStream = false
+            fadePos = fadeFrames
+            nextBoost?.let { boost = it }
+            nextBoost = null
+        }
         silentFrames = 0L
         trailingSilenceSec = 0.0
     }

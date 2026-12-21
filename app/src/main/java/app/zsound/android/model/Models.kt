@@ -963,7 +963,9 @@ data class ResolvedStream(
     val formats: List<AudioFormat>,
     val loudnessDb: Double?,
     val expiresAtMs: Long,
-    val durationSeconds: Double? = null
+    val durationSeconds: Double? = null,
+    /** Video id these bytes come from: a clip and its official song never share a cache file. */
+    val videoId: String = ""
 )
 
 @Immutable

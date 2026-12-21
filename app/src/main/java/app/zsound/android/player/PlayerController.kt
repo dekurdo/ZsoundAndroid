@@ -6,6 +6,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
@@ -34,7 +36,9 @@ import app.zsound.android.data.LibraryRepository
 import app.zsound.android.data.OfflineRepository
 import app.zsound.android.data.RecommendationEngine
 import app.zsound.android.data.SavedSession
+import app.zsound.android.BuildConfig
 import app.zsound.android.data.YouTubeClient
+import app.zsound.android.data.ZsOfficialAudio
 import app.zsound.android.data.ZsoundAudioExtractor
 import app.zsound.android.model.AudioFormat
 import app.zsound.android.model.AudioQuality
@@ -53,6 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -128,17 +133,32 @@ object ZsTrackDuration {
         trackSeconds > 30 && streamDuration != null && streamDuration.isFinite() &&
             streamDuration > trackSeconds + OFFICIAL_LENGTH_TOLERANCE
 
-    /** Playback length of a track: the real length of the stream that plays, never shortened. */
-    fun resolve(trackSeconds: Int, streamDuration: Double?, assetDuration: Double?): Double {
-        val validStream = if (streamDuration != null && streamDuration.isFinite() && streamDuration > 0) streamDuration else 0.0
-        val validTrack = if (trackSeconds > 0) trackSeconds.toDouble() else 0.0
-        val validAsset = if (assetDuration != null && assetDuration.isFinite() && assetDuration > 0) assetDuration else 0.0
-        val bestKnown = if (validStream > 0) validStream else validTrack
-        if (bestKnown > 0) {
-            if (validAsset > 0 && abs(validAsset - bestKnown) <= 3.0) return validAsset
-            return bestKnown
+    /**
+     * Playback length of a track: the real length of the audio that plays, never shortened.
+     * A local file has no stream length: its own length decides between the official song and the catalog.
+     */
+    fun resolve(trackSeconds: Int, streamDuration: Double?, assetDuration: Double?, officialSeconds: Double = 0.0): Double {
+        fun valid(d: Double?): Double = d?.takeIf { it.isFinite() && it > 0 } ?: 0.0
+        val stream = valid(streamDuration)
+        val asset = valid(assetDuration)
+        val known = (if (stream > 0) listOf(stream) else listOf(valid(officialSeconds), trackSeconds.toDouble())).filter { it > 0 }
+        if (asset > 0) {
+            if (known.any { abs(asset - it) <= 3.0 }) return asset
+            // Some players report twice the real length of a YouTube M4A.
+            known.firstOrNull { abs(asset - 2 * it) <= 6.0 }?.let { return it }
         }
-        return validAsset
+        return known.firstOrNull() ?: asset
+    }
+
+    /**
+     * True when the silence heard at [position] is the end of the song: from 85 % on, 1.3 s close to the expected
+     * end, 2.5 s before that so a dramatic pause is never cut.
+     */
+    fun endsOnSilence(position: Double, duration: Double, trackSeconds: Int, silence: Double): Boolean {
+        if (duration <= 30) return false
+        val expected = if (trackSeconds > 30) min(duration, trackSeconds.toDouble()) else duration
+        if (position < expected * 0.85) return false
+        return silence >= if (position >= expected - 15) 1.3 else 2.5
     }
 }
 
@@ -201,7 +221,6 @@ class PlayerController(
     var onSessionPlayerChanged: ((Player) -> Unit)? = null
 
     private val streamCache = mutableMapOf<String, ResolvedStream>()
-    private val upgradedStudioIds = mutableSetOf<String>()
     private val prewarmedIds = mutableSetOf<String>()
     private var originalOrder: List<Track>? = null
     private var loadJob: Job? = null
@@ -234,6 +253,15 @@ class PlayerController(
     private var sleepJob: Job? = null
     private var prefetchedForTrackId: String? = null
     private var activeFromStandby = false
+    private var preloadJob: Job? = null
+    /** Builds the standby track's source again, to queue it behind the current one in the same player. */
+    private var standbySource: (() -> MediaSource)? = null
+    /** Track queued behind the current one in [activePlayer]: ExoPlayer plays it without any gap. */
+    private var gaplessTrackId: String? = null
+    /** Time To First Audio of the current start (0 when nothing is measured) and what plays. */
+    private var ttfaAskedMs = 0L
+    private var ttfaKind = ""
+    private var ttfaFromSec = 0.0
 
     private val activeListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -245,6 +273,12 @@ class PlayerController(
                 _state.update { it.copy(isLoading = true, isBuffering = true) }
             } else if (playbackState == Player.STATE_ENDED) {
                 handleTrackEnded()
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (gaplessTrackId != null && mediaItem?.mediaId == gaplessTrackId && activePlayer.currentMediaItemIndex > 0) {
+                adoptGaplessTrack()
             }
         }
 
@@ -284,6 +318,7 @@ class PlayerController(
             }
             standbyIndex = null
             standbyTrack = null
+            clearGapless()
         }
     }
 
@@ -360,6 +395,7 @@ class PlayerController(
     private fun scheduleRetry(track: Track) {
         fallbackJob?.cancel()
         retryJob?.cancel()
+        clearGapless()
         _state.update { it.copy(isLoading = true, isBuffering = true) }
         waitingForNetwork = !isOnline()
         if (waitingForNetwork) return
@@ -422,28 +458,30 @@ class PlayerController(
                         val posSec = max(0.0, activePlayer.currentPosition / 1000.0)
                         val playerDurSec = activePlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000.0) ?: 0.0
                         val dur = resolveDuration(
-                            trackSeconds = s.current.seconds,
+                            track = s.current,
                             streamDuration = activeAuthoritativeDuration,
                             assetDuration = playerDurSec
                         )
                         if (s.isPlaying) {
+                            logFirstAudio(posSec)
                             val whole = posSec.toInt()
                             if (whole != lastWholeSecond) {
                                 lastWholeSecond = whole
                                 listenedSeconds++
                                 if (whole % 15 == 0) retryAttempt = 0 // playback is healthy again
+                                // A queue change or a failure empties the preloaded player: put the right next track back in it.
+                                if (whole % 5 == 0 && !s.isLoading && !isCrossfading) {
+                                    nextIndex()?.takeIf { !standbyMatches(it) }?.let(::prepareStandby)
+                                }
                                 if (dur > 10 && posSec >= dur * 0.10 && prefetchedForTrackId != s.current.id) {
                                     // Weak or metered network: start loading the next track earlier.
                                     if (posSec >= dur * 0.25 || connectivity.isActiveNetworkMetered) prefetchUpcoming()
                                 }
                             }
                         }
-                        _clock.update { prev ->
-                            val keepPrev = prev.durationSec.takeIf { d -> abs(d - dur) < 1.0 } ?: dur
-                            val shown = max(dur, keepPrev)
-                            // The bar and the timers never go past the real end.
-                            PlaybackClockState(currentTimeSec = if (shown > 0) min(posSec, shown) else posSec, durationSec = shown)
-                        }
+                        // The bar and the timers never go past the real end, and reach it exactly.
+                        _clock.value = PlaybackClockState(currentTimeSec = if (dur > 0) min(posSec, dur) else posSec, durationSec = dur)
+                        updateGaplessItem(dur - posSec)
                         checkCrossfadeWindow(posSec, dur)
                         endOnTrailingSilenceIfNeeded(s, posSec, dur)
                     }
@@ -454,13 +492,14 @@ class PlayerController(
 
     private var endedEarlyFor: String? = null
 
-    /** Safety net when no official audio was found: 2.5 s of digital silence in the last 20 % moves on. */
+    /** Real end of the song reached before the end of the file: moves on, with the timers settled on 0:00. */
     private fun endOnTrailingSilenceIfNeeded(s: PlayerUiState, posSec: Double, dur: Double) {
         val cur = s.current ?: return
         if (posSec < dur * 0.5) endedEarlyFor = null
-        if (!s.isPlaying || isCrossfading || dur <= 30 || endedEarlyFor == cur.id) return
-        if (posSec >= dur * 0.8 && (processors[activePlayer]?.trailingSilenceSec ?: 0.0) >= 2.5) {
+        if (!s.isPlaying || isCrossfading || endedEarlyFor == cur.id) return
+        if (ZsTrackDuration.endsOnSilence(posSec, dur, cur.seconds, processors[activePlayer]?.trailingSilenceSec ?: 0.0)) {
             endedEarlyFor = cur.id
+            _clock.update { it.copy(durationSec = it.currentTimeSec) }
             handleTrackEnded()
         }
     }
@@ -468,15 +507,27 @@ class PlayerController(
     private fun refreshDurationFromActive() {
         val cur = _state.value.current ?: return
         val playerDur = activePlayer.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000.0)
-        val resolved = resolveDuration(cur.seconds, activeAuthoritativeDuration, playerDur)
+        val resolved = resolveDuration(cur, activeAuthoritativeDuration, playerDur)
         if (resolved > 0) {
             activeAuthoritativeDuration = resolved
             _clock.update { it.copy(durationSec = resolved) }
         }
     }
 
-    private fun resolveDuration(trackSeconds: Int, streamDuration: Double?, assetDuration: Double?): Double =
-        ZsTrackDuration.resolve(trackSeconds, streamDuration, assetDuration)
+    private fun resolveDuration(track: Track, streamDuration: Double?, assetDuration: Double?): Double =
+        ZsTrackDuration.resolve(track.seconds, streamDuration, assetDuration, ZsOfficialAudio.replacedSeconds(track.id))
+
+    /** Length shown before the audio is loaded: the official song's when it is known, else the catalog's. */
+    private fun knownSeconds(track: Track): Double = resolveDuration(track, null, null)
+
+    /** Debug builds, or `adb shell setprop log.tag.ZsTTFA DEBUG` on a release build. */
+    private fun logFirstAudio(posSec: Double) {
+        if (ttfaAskedMs == 0L || posSec <= ttfaFromSec) return
+        val playedMs = ((posSec - ttfaFromSec) * 1000 / library.prefs.value.playbackSpeed.coerceAtLeast(0.5)).toLong()
+        val ms = SystemClock.elapsedRealtime() - ttfaAskedMs - playedMs
+        ttfaAskedMs = 0L
+        if (BuildConfig.DEBUG || Log.isLoggable("ZsTTFA", Log.DEBUG)) Log.d("ZsTTFA", "TTFA $ms ms ($ttfaKind)")
+    }
 
     fun playList(tracks: List<Track>, startAt: Int = 0, source: PlaySource? = null, overrideShuffle: Boolean? = null) {
         if (tracks.isEmpty()) return
@@ -568,14 +619,17 @@ class PlayerController(
         activeLoudnessDb = null
         resetRetry()
         activeFromStandby = false
-        activeAuthoritativeDuration = if (track.seconds > 0) track.seconds.toDouble() else null
+        activeAuthoritativeDuration = null
+        ttfaAskedMs = if (autoplay) SystemClock.elapsedRealtime() else 0L
+        ttfaKind = "flux"
+        ttfaFromSec = resumeMs / 1000.0
         runCatching {
             activePlayer.pause()
             activePlayer.clearMediaItems()
         }
         _clock.value = PlaybackClockState(
             currentTimeSec = resumeMs / 1000.0,
-            durationSec = track.seconds.toDouble()
+            durationSec = knownSeconds(track)
         )
         // 0 ms optimistic visual feedback
         _state.update {
@@ -608,11 +662,9 @@ class PlayerController(
             if (localFile != null) {
                 val entry = offline.getEntry(track.id)
                 val q = entry?.quality ?: prefs.downloadQuality
-                val authDur = resolveDuration(track.seconds, null, null)
-                if (authDur > 0) {
-                    activeAuthoritativeDuration = authDur
-                    _clock.update { it.copy(durationSec = authDur) }
-                }
+                ttfaKind = "cache"
+                // The file's own length settles it once loaded: an older download can hold the clip.
+                activeAuthoritativeDuration = null
                 activeLoudnessDb = null
                 val localUri = Uri.fromFile(localFile).toString()
                 val coverUri = offline.getLocalCoverFile(track.id)?.let(Uri::fromFile)
@@ -648,23 +700,32 @@ class PlayerController(
                 return
             }
 
-            val resolved = if (cached == null) resolveCached(track) else null
+            val resolved = if (cached == null) resolveCached(track, urgent = true) else null
             if (_state.value.current?.id != track.id) return
+            val audioId = resolved?.videoId ?: ZsOfficialAudio.idFor(track.id)
+            ttfaKind = when {
+                cached != null -> "cache"
+                AudioVersionFilter.isExplicitClip(track) || audioId != track.id -> "clip"
+                else -> "flux"
+            }
+            if (cached != null && ZsOfficialAudio.ref(track.id) == null && !prefs.offlineMode && isOnline()) {
+                // Plays at once; learns the official song in the background for the next time.
+                scope.launch { runCatching { resolveCached(track) } }
+            }
             val (fmt, effective) = cached?.let { it.toAudioFormat() to it.quality }
                 ?: resolved?.let { YouTubeClient.pickFormat(it, requested, isCell) }
                 ?: throw IllegalStateException("Aucun flux audio disponible")
             val loudnessDb = if (cached != null) cached.loudnessDb else resolved?.loudnessDb
-            val isDiskCached = cached != null || AudioDiskCache.hasPrefix(track.id, fmt)
-            if (cached == null) AudioDiskCache.rememberFormat(track.id, fmt, effective, loudnessDb)
+            val isDiskCached = cached != null || AudioDiskCache.hasPrefix(audioId, fmt)
+            if (cached == null) AudioDiskCache.rememberFormat(audioId, fmt, effective, loudnessDb)
 
-            val trackSecs = if (upgradedStudioIds.contains(track.id)) 0 else track.seconds
-            val authDur = resolveDuration(trackSecs, fmt.durationSeconds ?: resolved?.durationSeconds, null)
+            val authDur = resolveDuration(track, fmt.durationSeconds ?: resolved?.durationSeconds, null)
             if (authDur > 0) {
                 activeAuthoritativeDuration = authDur
                 _clock.update { it.copy(durationSec = authDur) }
             }
             activeLoudnessDb = loudnessDb
-            activePlayer.setMediaSource(buildStreamSource(track, fmt))
+            activePlayer.setMediaSource(buildStreamSource(track, audioId, fmt))
             if (resumeMs > 1000L) activePlayer.seekTo(resumeMs)
             activePlayer.playbackParameters = PlaybackParameters(prefs.playbackSpeed.toFloat())
             activePlayer.prepare()
@@ -697,8 +758,8 @@ class PlayerController(
                             _state.value.isPlaying
                         ) {
                             val posMs = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(resumeMs)
-                            AudioDiskCache.rememberFormat(track.id, fallbackFmt, AudioQuality.NORMAL, loudnessDb)
-                            activePlayer.setMediaSource(buildStreamSource(track, fallbackFmt))
+                            AudioDiskCache.rememberFormat(audioId, fallbackFmt, AudioQuality.NORMAL, loudnessDb)
+                            activePlayer.setMediaSource(buildStreamSource(track, audioId, fallbackFmt))
                             if (posMs > 1000L) activePlayer.seekTo(posMs)
                             activePlayer.prepare()
                             activePlayer.playWhenReady = true
@@ -717,7 +778,7 @@ class PlayerController(
                             }
                             // Let the lighter stream start before the full-quality download competes for bandwidth.
                             delay(8_000)
-                            if (!isCell) AudioDiskCache.precache(track.id, fmt, effective, loudnessDb, wholeFile = true)
+                            if (!isCell) AudioDiskCache.precache(audioId, fmt, effective, loudnessDb, wholeFile = true)
                         }
                     }
                 }
@@ -737,7 +798,7 @@ class PlayerController(
 
     /** Best cached file for this quality, or whatever is cached when the network is not available. */
     private fun usableCached(trackId: String, requested: AudioQuality, isCell: Boolean): CachedFormat? {
-        val hit = AudioDiskCache.fullyCached(trackId) ?: return null
+        val hit = AudioDiskCache.fullyCached(ZsOfficialAudio.idFor(trackId)) ?: return null
         val wanted = if (requested == AudioQuality.AUTO) {
             if (isCell) AudioQuality.NORMAL else AudioQuality.ZS
         } else requested
@@ -748,9 +809,9 @@ class PlayerController(
         DefaultMediaSourceFactory(DefaultDataSource.Factory(context))
             .createMediaSource(buildMediaItem(track, uri, track.id, artworkUri))
 
-    private fun buildStreamSource(track: Track, format: AudioFormat, writeToCache: Boolean = true): MediaSource =
+    private fun buildStreamSource(track: Track, audioId: String, format: AudioFormat, writeToCache: Boolean = true): MediaSource =
         DefaultMediaSourceFactory(AudioDiskCache.buildDataSourceFactory(format.userAgent, writeToCache))
-            .createMediaSource(buildMediaItem(track, format.url, AudioDiskCache.cacheKey(track.id, format)))
+            .createMediaSource(buildMediaItem(track, format.url, AudioDiskCache.cacheKey(audioId, format)))
 
     private fun buildMediaItem(track: Track, url: String, cacheKey: String, artworkUriOverride: Uri? = null): MediaItem {
         val artUri = artworkUriOverride ?: track.thumbnail.takeIf { it.isNotEmpty() }?.let(Uri::parse)
@@ -781,7 +842,7 @@ class PlayerController(
             loadJob?.cancel()
             fallbackJob?.cancel()
             resetRetry()
-            cancelCrossfade()
+            if (isCrossfading || gaplessTrackId != null) cancelCrossfade() // otherwise the next track stays preloaded
             commitListen()
         }
         saveSession()
@@ -839,7 +900,7 @@ class PlayerController(
     }
 
     fun seekTo(seconds: Double) {
-        cancelCrossfade()
+        if (isCrossfading || gaplessTrackId != null) cancelCrossfade() // otherwise the next track stays preloaded
         val ms = max(0L, (seconds * 1000.0).toLong())
         activePlayer.seekTo(ms)
         _clock.update { it.copy(currentTimeSec = max(0.0, seconds)) }
@@ -1063,11 +1124,7 @@ class PlayerController(
         val s = _state.value
         if (cf <= 0 || !s.isPlaying || s.sleepAtEndOfTrack || s.repeatMode == RepeatMode.ONE || durSec <= cf + 3.0) return
         val remaining = max(0.0, durSec - posSec)
-        val nextIdx = when {
-            s.queue.indices.contains(s.index + 1) -> s.index + 1
-            s.repeatMode == RepeatMode.ALL && s.queue.isNotEmpty() && s.index != 0 -> 0
-            else -> null
-        } ?: return
+        val nextIdx = nextIndex() ?: return
 
         if (!isCrossfading && remaining <= cf + 14.0 && standbyIndex != nextIdx) {
             prepareStandby(nextIdx)
@@ -1077,10 +1134,68 @@ class PlayerController(
         }
     }
 
+    private fun nextIndex(): Int? {
+        val s = _state.value
+        return when {
+            s.queue.indices.contains(s.index + 1) -> s.index + 1
+            s.repeatMode == RepeatMode.ALL && s.queue.isNotEmpty() && s.index != 0 -> 0
+            else -> null
+        }
+    }
+
+    private fun standbyMatches(idx: Int): Boolean =
+        standbyIndex == idx && standbyTrack?.id == _state.value.queue.getOrNull(idx)?.id
+
+    /**
+     * Without crossfade, the preloaded track joins the playlist of the active player for the last 25 s: ExoPlayer then
+     * chains both in the same audio output, sample after sample. Any change of plan takes it out again.
+     */
+    private fun updateGaplessItem(remainingSec: Double) {
+        val s = _state.value
+        val next = nextIndex()
+        val wanted = effectiveCrossfadeSeconds() <= 0 && s.isPlaying && !isCrossfading && !s.sleepAtEndOfTrack &&
+            s.repeatMode != RepeatMode.ONE && remainingSec <= 25 && next != null && standbyReady && standbyMatches(next)
+        if (!wanted) {
+            clearGapless()
+        } else if (gaplessTrackId == null) {
+            val source = standbySource?.invoke() ?: return
+            processors[activePlayer]?.nextBoost = boostFor(standbyLoudnessDb)
+            gaplessTrackId = standbyTrack?.id
+            activePlayer.addMediaSource(source)
+        }
+    }
+
+    private fun clearGapless() {
+        if (gaplessTrackId == null) return
+        gaplessTrackId = null
+        processors[activePlayer]?.nextBoost = null
+        val from = activePlayer.currentMediaItemIndex + 1
+        if (from < activePlayer.mediaItemCount) activePlayer.removeMediaItems(from, activePlayer.mediaItemCount)
+    }
+
+    /** The queued track has just started in the active player: only the interface and the bookkeeping follow. */
+    private fun adoptGaplessTrack() {
+        gaplessTrackId = null
+        val nextIdx = standbyIndex ?: return
+        val nextTrack = standbyTrack ?: return
+        resetRetry()
+        fallbackJob?.cancel()
+        activeFromStandby = true
+        commitListen()
+        activePlayer.removeMediaItems(0, activePlayer.currentMediaItemIndex)
+        adoptStandbyState(nextIdx, nextTrack)
+        applyVolume(activeLoudnessDb)
+        standbyPlayer.clearMediaItems()
+        triggerProactivePreload()
+    }
+
     private fun prepareStandby(nextIdx: Int) {
         val q = _state.value.queue
         if (nextIdx !in q.indices) return
+        clearGapless()
         standbyJob?.cancel()
+        standbyPlayer.clearMediaItems() // never leave another track ready behind the new index
+        standbySource = null
         standbyIndex = nextIdx
         standbyTrack = q[nextIdx]
         standbyReady = false
@@ -1093,17 +1208,24 @@ class PlayerController(
                     val entry = offline.getEntry(nextTrack.id)
                     val q = entry?.quality ?: prefs.downloadQuality
                     standbyLoudnessDb = null
-                    standbyAuthoritativeDuration = resolveDuration(nextTrack.seconds, null, null).takeIf { it > 0 }
+                    standbyAuthoritativeDuration = null
                     standbyStreamMeta = StreamMeta(q, q, entry?.codec ?: "AAC", entry?.kbps ?: 256, entry?.sampleRate ?: 44100, "Hors-ligne", entry?.bitDepth)
                     standbyPlayer.volume = 0f
                     applyBoost(standbyPlayer, null)
                     val coverUri = offline.getLocalCoverFile(nextTrack.id)?.let(Uri::fromFile)
-                    standbyPlayer.setMediaSource(buildLocalSource(nextTrack, Uri.fromFile(localFile).toString(), coverUri))
+                    val build = { buildLocalSource(nextTrack, Uri.fromFile(localFile).toString(), coverUri) }
+                    standbySource = build
+                    standbyPlayer.setMediaSource(build())
                     standbyPlayer.prepare()
                     return@launch
                 }
                 val isCell = isCellular()
                 val req = if (isCell) prefs.cellularQuality else prefs.wifiQuality
+                if (ZsOfficialAudio.ref(nextTrack.id) == null && !prefs.offlineMode && isOnline()) {
+                    // There is time: know the official song before trusting a cached file, which can hold the clip.
+                    runCatching { resolveCached(nextTrack) }
+                    if (standbyIndex != nextIdx || standbyTrack?.id != nextTrack.id) return@launch
+                }
                 val cached = usableCached(nextTrack.id, req, isCell)
                 if (prefs.offlineMode && cached == null) {
                     standbyIndex = null
@@ -1118,11 +1240,14 @@ class PlayerController(
                     ?: return@launch
                 val label = if (cached != null) StreamMeta.CACHE_LABEL else if (isCell) "Cellulaire" else "Wi-Fi"
                 standbyLoudnessDb = if (cached != null) cached.loudnessDb else resolved?.loudnessDb
-                standbyAuthoritativeDuration = resolveDuration(nextTrack.seconds, fmt.durationSeconds ?: resolved?.durationSeconds, null).takeIf { it > 0 }
+                standbyAuthoritativeDuration = resolveDuration(nextTrack, fmt.durationSeconds ?: resolved?.durationSeconds, null).takeIf { it > 0 }
                 standbyStreamMeta = StreamMeta(req, eff, fmt.codec, fmt.kbps, fmt.sampleRate, label, fmt.bitDepth)
                 standbyPlayer.volume = 0f
                 applyBoost(standbyPlayer, standbyLoudnessDb)
-                standbyPlayer.setMediaSource(buildStreamSource(nextTrack, fmt, writeToCache = false))
+                val audioId = resolved?.videoId ?: ZsOfficialAudio.idFor(nextTrack.id)
+                val build = { buildStreamSource(nextTrack, audioId, fmt, writeToCache = false) }
+                standbySource = build
+                standbyPlayer.setMediaSource(build())
                 standbyPlayer.prepare()
             }
         }
@@ -1144,7 +1269,7 @@ class PlayerController(
                     if (offline.getLocalAudioFile(track.id) != null || usableCached(track.id, requested, isCell) != null) return@launch
                     val resolved = resolveCached(track)
                     val (fmt, quality) = YouTubeClient.pickFormat(resolved, requested, isCell) ?: return@launch
-                    AudioDiskCache.precache(track.id, fmt, quality, resolved.loudnessDb, wholeFile = true)
+                    AudioDiskCache.precache(resolved.videoId, fmt, quality, resolved.loudnessDb, wholeFile = true)
                 }
             }
         }
@@ -1154,15 +1279,14 @@ class PlayerController(
         if (isCrossfading) return
         val s = _state.value
         val q = s.queue
-        val nextIdx = when {
-            q.indices.contains(s.index + 1) -> s.index + 1
-            s.repeatMode == RepeatMode.ALL && q.isNotEmpty() && s.index != 0 -> 0
-            else -> null
-        }
-        if (nextIdx != null && standbyIndex != nextIdx) {
-            prepareStandby(nextIdx)
-        }
+        nextIndex()?.takeIf { !standbyMatches(it) }?.let(::prepareStandby)
+        // Lookups and downloads started for an older queue or track are obsolete.
+        preloadJob?.cancel()
+        AudioDiskCache.cancelPrefetchesExcept(
+            q.subList((s.index - 1).coerceIn(0, q.size), (s.index + 4).coerceIn(0, q.size)).map { ZsOfficialAudio.idFor(it.id) }.toSet()
+        )
         if (library.prefs.value.offlineMode) return
+        val preload = Job(scope.coroutineContext[Job]).also { preloadJob = it }
         val imageLoader = Coil.imageLoader(context)
         if (s.index > 0 && q.indices.contains(s.index - 1)) {
             val prevTrack = q[s.index - 1]
@@ -1170,12 +1294,12 @@ class PlayerController(
             if (prevThumb.isNotEmpty()) {
                 imageLoader.enqueue(ImageRequest.Builder(context).data(prevThumb).build())
             }
-            scope.launch(Dispatchers.IO) {
+            scope.launch(Dispatchers.IO + preload) {
                 runCatching {
                     val res = resolveCached(prevTrack)
                     val (fmt, eff) = YouTubeClient.pickFormat(res, library.prefs.value.wifiQuality, isCellular()) ?: return@launch
                     if (!isCellular()) {
-                        AudioDiskCache.precache(prevTrack.id, fmt, eff, res.loudnessDb, wholeFile = false)
+                        AudioDiskCache.precache(res.videoId, fmt, eff, res.loudnessDb, wholeFile = false)
                     }
                 }
             }
@@ -1188,16 +1312,51 @@ class PlayerController(
             if (thumb.isNotEmpty()) {
                 imageLoader.enqueue(ImageRequest.Builder(context).data(thumb).build())
             }
-            scope.launch(Dispatchers.IO) {
+            scope.launch(Dispatchers.IO + preload) {
                 runCatching {
                     val res = resolveCached(t)
+                    ensureActive()
                     if (offset <= 2 && !isCellular()) {
                         val (fmt, eff) = YouTubeClient.pickFormat(res, library.prefs.value.wifiQuality, isCellular()) ?: return@launch
-                        AudioDiskCache.precache(t.id, fmt, eff, res.loudnessDb, wholeFile = false)
+                        AudioDiskCache.precache(res.videoId, fmt, eff, res.loudnessDb, wholeFile = false)
                     }
                 }
             }
         }
+    }
+
+    /** The standby track, now playing in [activePlayer], becomes the current one everywhere. */
+    private fun adoptStandbyState(nextIdx: Int, nextTrack: Track) {
+        activeLoudnessDb = standbyLoudnessDb
+        activeAuthoritativeDuration = standbyAuthoritativeDuration
+        listenedTrack = nextTrack
+        listenedSeconds = 0
+        lastWholeSecond = -1
+        _clock.value = PlaybackClockState(
+            currentTimeSec = max(0.0, activePlayer.currentPosition / 1000.0),
+            durationSec = activeAuthoritativeDuration ?: knownSeconds(nextTrack)
+        )
+        _state.update {
+            it.copy(
+                index = nextIdx,
+                current = nextTrack,
+                manualIds = prunedManualIds(it.queue, nextIdx, it.manualIds),
+                streamMeta = standbyStreamMeta,
+                isPlaying = true,
+                isLoading = false,
+                isBuffering = false,
+                trackSlideDirection = 1
+            )
+        }
+        standbyIndex = null
+        standbyTrack = null
+        standbyReady = false
+        standbyLoudnessDb = null
+        standbyAuthoritativeDuration = null
+        standbyStreamMeta = null
+        standbySource = null
+        library.recordTrackPlay(nextTrack)
+        saveSession()
     }
 
     private fun beginCrossfade(durSec: Double) {
@@ -1228,36 +1387,7 @@ class PlayerController(
         syncEqualizer()
 
         outgoingLoudnessDb = activeLoudnessDb
-        activeLoudnessDb = standbyLoudnessDb
-        activeAuthoritativeDuration = standbyAuthoritativeDuration
-
-        listenedTrack = nextTrack
-        listenedSeconds = 0
-        lastWholeSecond = -1
-        _clock.value = PlaybackClockState(
-            currentTimeSec = max(0.0, activePlayer.currentPosition / 1000.0),
-            durationSec = activeAuthoritativeDuration ?: nextTrack.seconds.toDouble()
-        )
-        _state.update {
-            it.copy(
-                index = nextIdx,
-                current = nextTrack,
-                manualIds = prunedManualIds(it.queue, nextIdx, it.manualIds),
-                streamMeta = standbyStreamMeta,
-                isPlaying = true,
-                isLoading = false,
-                isBuffering = false,
-                trackSlideDirection = 1
-            )
-        }
-        standbyIndex = null
-        standbyTrack = null
-        standbyReady = false
-        standbyLoudnessDb = null
-        standbyAuthoritativeDuration = null
-        standbyStreamMeta = null
-        library.recordTrackPlay(nextTrack)
-        saveSession()
+        adoptStandbyState(nextIdx, nextTrack)
 
         val startMs = System.currentTimeMillis()
         val fadeMs = max(500L, (durSec * 1000.0).toLong())
@@ -1292,6 +1422,7 @@ class PlayerController(
         val nextIdx = standbyIndex ?: return
         val nextTrack = standbyTrack ?: return
         if (nextIdx !in _state.value.queue.indices) return
+        clearGapless()
         loadJob?.cancel()
         fallbackJob?.cancel()
         resetRetry()
@@ -1310,43 +1441,19 @@ class PlayerController(
         onSessionPlayerChanged?.invoke(activePlayer)
         syncEqualizer()
 
-        activeLoudnessDb = standbyLoudnessDb
-        activeAuthoritativeDuration = standbyAuthoritativeDuration
-        activePlayer.volume = gainFor(activeLoudnessDb)
+        activePlayer.volume = gainFor(standbyLoudnessDb)
         activePlayer.playbackParameters = PlaybackParameters(library.prefs.value.playbackSpeed.toFloat())
+        ttfaAskedMs = SystemClock.elapsedRealtime()
+        ttfaKind = "préchargé"
+        ttfaFromSec = 0.0
         activePlayer.playWhenReady = true
-
-        listenedTrack = nextTrack
-        listenedSeconds = 0
-        lastWholeSecond = -1
-        _clock.value = PlaybackClockState(
-            currentTimeSec = 0.0,
-            durationSec = activeAuthoritativeDuration ?: nextTrack.seconds.toDouble()
-        )
-        _state.update {
-            it.copy(
-                index = nextIdx,
-                current = nextTrack,
-                manualIds = prunedManualIds(it.queue, nextIdx, it.manualIds),
-                streamMeta = standbyStreamMeta,
-                isPlaying = true,
-                isLoading = false,
-                isBuffering = false,
-                trackSlideDirection = 1
-            )
-        }
-        standbyIndex = null
-        standbyTrack = null
-        standbyReady = false
-        standbyLoudnessDb = null
-        standbyAuthoritativeDuration = null
-        standbyStreamMeta = null
-        library.recordTrackPlay(nextTrack)
-        saveSession()
+        adoptStandbyState(nextIdx, nextTrack)
         triggerProactivePreload()
     }
 
     private fun cancelCrossfade() {
+        clearGapless()
+        standbySource = null
         crossfadeJob?.cancel()
         standbyJob?.cancel()
         standbyPlayer.pause()
@@ -1376,18 +1483,19 @@ class PlayerController(
 
     /** Quiet tracks are raised in the float processor (volume cannot exceed 1), loud ones are lowered by [gainFor]. */
     private fun applyBoost(player: ExoPlayer, loudnessDb: Double?) {
-        processors[player]?.boost = if (library.prefs.value.normalizeVolume) {
-            max(1.0f, ZsQualityDspMath.lufsNormalizationGain(loudnessDb))
-        } else 1.0f
+        processors[player]?.boost = boostFor(loudnessDb)
     }
 
-    private suspend fun resolveCached(track: Track): ResolvedStream {
-        val now = System.currentTimeMillis()
-        streamCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { return it }
-        val (res, upgraded) = ZsoundAudioExtractor.resolve(track)
-        if (upgraded) {
-            upgradedStudioIds.add(track.id)
+    private fun boostFor(loudnessDb: Double?): Float =
+        if (library.prefs.value.normalizeVolume) max(1.0f, ZsQualityDspMath.lufsNormalizationGain(loudnessDb)) else 1.0f
+
+    /** [urgent]: the user is waiting for this track (tap), so a slow official-song lookup does not hold it back. */
+    private suspend fun resolveCached(track: Track, urgent: Boolean = false): ResolvedStream {
+        // Nothing is trusted here before the official song is known, so a clip kept in memory cannot hide it.
+        ZsOfficialAudio.ref(track.id)?.let { ref ->
+            streamCache[track.id]?.takeIf { it.expiresAtMs > System.currentTimeMillis() && it.videoId == ref.id }?.let { return it }
         }
+        val res = ZsoundAudioExtractor.resolve(track, urgent = urgent)
         if (streamCache.size > 160) streamCache.clear()
         streamCache[track.id] = res
         return res
@@ -1420,7 +1528,7 @@ class PlayerController(
         val cur = saved.queue[saved.index]
         _clock.value = PlaybackClockState(
             currentTimeSec = saved.timeSecondsCompat(),
-            durationSec = cur.seconds.toDouble()
+            durationSec = knownSeconds(cur)
         )
         _state.update {
             it.copy(

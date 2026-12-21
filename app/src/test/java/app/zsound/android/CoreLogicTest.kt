@@ -12,6 +12,7 @@ import app.zsound.android.data.PlaylistProvider
 import app.zsound.android.data.PlaylistTransferParser
 import app.zsound.android.data.RecommendationEngine
 import app.zsound.android.data.YouTubeClient
+import app.zsound.android.data.ZsOfficialAudio
 import app.zsound.android.model.ArtistPage
 import app.zsound.android.model.ArtistParser
 import app.zsound.android.model.AudioFormat
@@ -916,6 +917,53 @@ class CoreLogicTest {
         loud.flip()
         processor.queueInput(loud)
         assertEquals(0.0, processor.trailingSilenceSec, 0.0)
+    }
+
+    @Test
+    fun gaplessBoundaryKeepsTheLevelAndTakesTheNextBoost() {
+        val processor = ZsQualityAudioProcessor().apply { profile = ZsQualityProfile.NATURAL }
+        fun play(level: Float): Float {
+            val input = ByteBuffer.allocateDirect(4 * 100).order(ByteOrder.nativeOrder())
+            repeat(100) { input.putFloat(level) }
+            input.flip()
+            processor.queueInput(input)
+            return processor.output.asFloatBuffer().get(0)
+        }
+        processor.configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_FLOAT))
+        processor.flush()
+        play(0.2f)
+        processor.nextBoost = 2f
+        // Next track of the playlist: no fade-in, and its own boost from the first sample.
+        processor.queueEndOfStream()
+        processor.flush()
+        assertEquals(0.4f, play(0.2f), 0.001f)
+        // A seek fades in again.
+        processor.flush()
+        assertTrue(play(0.2f) < 0.01f)
+    }
+
+    @Test
+    fun silentEndAndLocalFileLength() {
+        assertTrue(ZsTrackDuration.endsOnSilence(165.0, 237.0, 164, 1.3))
+        assertFalse(ZsTrackDuration.endsOnSilence(100.0, 237.0, 164, 9.0))
+        assertFalse(ZsTrackDuration.endsOnSilence(260.0, 300.0, 300, 2.0))
+        assertTrue(ZsTrackDuration.endsOnSilence(260.0, 300.0, 300, 2.5))
+        // Local files: the official song, an older clip download, a doubled M4A length.
+        assertEquals(164.2, ZsTrackDuration.resolve(237, null, 164.2, 164.0), 0.0)
+        assertEquals(236.8, ZsTrackDuration.resolve(237, null, 236.8, 164.0), 0.0)
+        assertEquals(164.0, ZsTrackDuration.resolve(164, null, 328.4), 0.0)
+    }
+
+    @Test
+    fun officialSongIsRememberedPerTrack() {
+        assertEquals(ZsOfficialAudio.Ref("song1", 164.2), ZsOfficialAudio.decode("song1|164.2"))
+        assertNull(ZsOfficialAudio.decode(""))
+        assertNull(ZsOfficialAudio.decode(null))
+        ZsOfficialAudio.remember("clip-check", "song1", 164.2)
+        assertEquals("song1", ZsOfficialAudio.idFor("clip-check"))
+        assertEquals(164.2, ZsOfficialAudio.replacedSeconds("clip-check"), 0.0)
+        assertEquals("other", ZsOfficialAudio.idFor("other"))
+        ZsOfficialAudio.clear()
     }
 
     @Test
