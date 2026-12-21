@@ -1,5 +1,23 @@
 package app.zsound.android.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -408,6 +426,61 @@ fun TrackCard(
     }
 }
 
+/** Adds a track to the queue when its row is swiped to the right; provided once at the app root. */
+val LocalSwipeToQueue = staticCompositionLocalOf<((Track) -> Unit)?> { null }
+
+/**
+ * Swipe-right-to-queue: the row follows the finger over a Zsound blue strip with the queue icon; released past
+ * the threshold, the track joins the queue with a light haptic (the player shows the toast). Only horizontal drags
+ * are taken, so vertical scrolling of the list stays free.
+ */
+@Composable
+private fun Modifier.swipeToQueue(track: Track, palette: ZSPalette): Modifier {
+    val onQueue = LocalSwipeToQueue.current ?: return this
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    val threshold = with(LocalDensity.current) { 76.dp.toPx() }
+    val iconPainter = rememberVectorPainter(Icons.AutoMirrored.Filled.QueueMusic)
+    val currentTrack by rememberUpdatedState(track)
+    return this
+        .drawBehind {
+            val x = offset.value
+            if (x > 0f) {
+                drawRect(palette.accent, size = Size(x, size.height))
+                val icon = 22.dp.toPx()
+                translate(left = 20.dp.toPx(), top = (size.height - icon) / 2f) {
+                    with(iconPainter) {
+                        draw(Size(icon, icon), alpha = (x / threshold).coerceIn(0f, 1f), colorFilter = ColorFilter.tint(Color.White))
+                    }
+                }
+            }
+        }
+        .offset { IntOffset(offset.value.roundToInt(), 0) }
+        .pointerInput(Unit) {
+            var raw = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { raw = 0f },
+                onDragEnd = {
+                    val fire = offset.value >= threshold
+                    scope.launch { offset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)) }
+                    if (fire) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onQueue(currentTrack)
+                    }
+                },
+                onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                onHorizontalDrag = { change, amount ->
+                    raw = (raw + amount).coerceAtLeast(0f)
+                    if (raw > 0f) change.consume()
+                    // Rubber band past the threshold.
+                    val shown = if (raw > threshold) threshold + (raw - threshold) * 0.25f else raw
+                    scope.launch { offset.snapTo(shown) }
+                }
+            )
+        }
+}
+
 @Composable
 fun TrackRow(
     track: Track,
@@ -427,6 +500,7 @@ fun TrackRow(
     val isOffline = offlineUi.downloadedIds.contains(track.id)
     Row(
         modifier = modifier
+            .swipeToQueue(track, palette)
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (isActive) palette.accent.copy(alpha = 0.14f) else Color.Transparent)

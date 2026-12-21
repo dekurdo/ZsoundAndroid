@@ -34,6 +34,9 @@ object ZsQualityDspMath {
     /** Fade-in after a start or a seek, so the first samples never click. */
     const val FADE_IN_SECONDS: Double = 0.012
 
+    /** -60 dBFS: below this, a sample counts as digital silence for the silent-tail detector. */
+    const val SILENCE_THRESHOLD: Float = 0.001f
+
     /**
      * LUFS / ReplayGain linear multiplier clamped safely to [-12 dB, +6 dB].
      * YouTube's loudnessDb is measured against -14 LUFS, so this gain targets -14 LUFS (static per track: no pumping).
@@ -156,6 +159,11 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
 
     @Volatile var profile: ZsQualityProfile = ZsQualityProfile.SIGNATURE
 
+    /** Seconds of continuous digital silence (below -60 dBFS) just decoded, so the player can skip a silent tail. */
+    @Volatile var trailingSilenceSec: Double = 0.0
+        private set
+    private var silentFrames = 0L
+
     private val subShelf = BiquadFilter()
     private val lowMid = BiquadFilter()
     private val presence = BiquadFilter()
@@ -214,9 +222,12 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
         val p = profile
         if (enhance && p != configuredProfile) configureCurve(p)
         val out = replaceOutputBuffer(samples * 4)
+        var loud = false
         for (i in 0 until samples) {
             val ch = i % channelCount
-            var s = (if (isFloat) inputBuffer.float else inputBuffer.short / 32768f) * gain
+            val input = if (isFloat) inputBuffer.float else inputBuffer.short / 32768f
+            if (!loud && abs(input) > ZsQualityDspMath.SILENCE_THRESHOLD) loud = true
+            var s = input * gain
             if (enhance) {
                 s = airShelf.process(presence.process(lowMid.process(subShelf.process(s, ch), ch), ch), ch)
             }
@@ -234,10 +245,14 @@ class ZsQualityAudioProcessor : BaseAudioProcessor() {
             out.putFloat(s)
         }
         out.flip()
+        silentFrames = if (loud) 0L else silentFrames + samples / channelCount
+        trailingSilenceSec = silentFrames / sampleRate
     }
 
     override fun onFlush() {
         resetState()
+        silentFrames = 0L
+        trailingSilenceSec = 0.0
     }
 }
 

@@ -1,5 +1,21 @@
 package app.zsound.android.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.zIndex
+import app.zsound.android.player.upcomingSplit
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -153,7 +169,10 @@ fun FullPlayerScreen(
     onOpenBluetoothSettings: () -> Unit,
     onSelectOutputDevice: (Int) -> Unit,
     onSelectQueueIndex: (Int) -> Unit,
-    onMoreTrack: (Track) -> Unit
+    onMoreTrack: (Track) -> Unit,
+    onMoveQueue: (manual: Boolean, from: Int, to: Int) -> Unit = { _, _, _ -> },
+    onRemoveQueue: (manual: Boolean, offset: Int) -> Unit = { _, _ -> },
+    onClearQueue: () -> Unit = {}
 ) {
     val track = state.current ?: return
     val context = LocalContext.current
@@ -659,43 +678,18 @@ fun FullPlayerScreen(
             containerColor = palette.surface,
             contentColor = palette.textPrimary
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    text = "File d'attente (${state.queue.size})",
-                    color = palette.textPrimary,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
-                LazyColumn(
-                    modifier = Modifier.height(380.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    itemsIndexed(state.queue, key = { idx, t -> "${idx}_${t.id}" }) { idx, qTrack ->
-                        TrackRow(
-                            track = qTrack,
-                            indexLabel = "${idx + 1}",
-                            isActive = idx == state.index,
-                            isLiked = likedIds.contains(qTrack.id),
-                            palette = palette,
-                            offlineUi = offlineUi,
-                            onDownload = onDownloadTrack,
-                            onCancelDownload = onCancelDownload,
-                            onDeleteDownload = onDeleteDownload,
-                            onPlay = {
-                                onSelectQueueIndex(idx)
-                                showQueueSheet = false
-                            },
-                            onMore = { onMoreTrack(qTrack) }
-                        )
-                    }
-                }
-            }
+            QueueSheetContent(
+                state = state,
+                palette = palette,
+                offlineUi = offlineUi,
+                onPlayIndex = { idx ->
+                    onSelectQueueIndex(idx)
+                    showQueueSheet = false
+                },
+                onMove = onMoveQueue,
+                onRemove = onRemoveQueue,
+                onClear = onClearQueue
+            )
         }
     }
 }
@@ -1149,6 +1143,242 @@ private fun LyricsPanel(
             else -> {
                 Text("Aucune parole disponible pour ce titre.", color = palette.textMuted, fontSize = 14.sp)
             }
+        }
+    }
+}
+
+private data class QueueDrag(val manual: Boolean, val from: Int, val dy: Float)
+
+/** Keys that stay with their row when other rows move or disappear (a track can appear twice). */
+private fun stableKeys(prefix: String, tracks: List<Track>): List<String> {
+    val seen = HashMap<String, Int>()
+    return tracks.map { t ->
+        val n = (seen[t.id] ?: 0) + 1
+        seen[t.id] = n
+        "${prefix}_${t.id}_$n"
+    }
+}
+
+/**
+ * Queue sheet: "En cours de lecture", then the tracks added by hand (always played first), then "À suivre".
+ * Drag the handle on the right to reorder inside a section, swipe left to remove, "Tout effacer" empties what follows.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueueSheetContent(
+    state: PlayerUiState,
+    palette: ZSPalette,
+    offlineUi: OfflineUiSnapshot,
+    onPlayIndex: (Int) -> Unit,
+    onMove: (manual: Boolean, from: Int, to: Int) -> Unit,
+    onRemove: (manual: Boolean, offset: Int) -> Unit,
+    onClear: () -> Unit
+) {
+    val split = remember(state.queue, state.index, state.manualIds) { state.upcomingSplit() }
+    val manual = split.first
+    val next = split.second
+    val rowHeight = 62.dp
+    val rowPx = with(LocalDensity.current) { rowHeight.toPx() }
+    val drag = remember { mutableStateOf<QueueDrag?>(null) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 620.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        item(key = "queue_title") {
+            Text(
+                text = "File d'attente",
+                color = palette.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)
+            )
+        }
+        state.current?.let { cur ->
+            item(key = "now_title") { QueueSectionTitle("En cours de lecture", palette) }
+            item(key = "now_track") {
+                QueueTrackLine(cur, palette, offlineUi, active = true, modifier = Modifier.height(rowHeight).padding(horizontal = 20.dp))
+            }
+        }
+        if (manual.isNotEmpty()) {
+            item(key = "manual_title") { QueueSectionTitle("File d'attente", palette) }
+            queueRows(manual, stableKeys("m", manual), isManual = true, firstIndex = state.index + 1, rowHeight, rowPx, drag, palette, offlineUi, onPlayIndex, onMove, onRemove)
+        }
+        item(key = "next_title") {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 12.dp)) {
+                Box(modifier = Modifier.weight(1f)) {
+                    QueueSectionTitle("À suivre" + (state.source?.title?.let { " · $it" } ?: ""), palette)
+                }
+                if (manual.isNotEmpty() || next.isNotEmpty()) {
+                    TextButton(onClick = onClear) {
+                        Text("Tout effacer", color = palette.textMuted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        if (next.isEmpty()) {
+            item(key = "next_empty") {
+                Text("Rien à suivre.", color = palette.textMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            }
+        } else {
+            queueRows(next, stableKeys("n", next), isManual = false, firstIndex = state.index + 1 + manual.size, rowHeight, rowPx, drag, palette, offlineUi, onPlayIndex, onMove, onRemove)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+private fun LazyListScope.queueRows(
+    tracks: List<Track>,
+    keys: List<String>,
+    isManual: Boolean,
+    firstIndex: Int,
+    rowHeight: Dp,
+    rowPx: Float,
+    drag: MutableState<QueueDrag?>,
+    palette: ZSPalette,
+    offlineUi: OfflineUiSnapshot,
+    onPlayIndex: (Int) -> Unit,
+    onMove: (manual: Boolean, from: Int, to: Int) -> Unit,
+    onRemove: (manual: Boolean, offset: Int) -> Unit
+) {
+    itemsIndexed(tracks, key = { i, _ -> keys[i] }) { i, track ->
+        val d = drag.value?.takeIf { it.manual == isManual }
+        val target = d?.let { (it.from + (it.dy / rowPx).roundToInt()).coerceIn(0, tracks.lastIndex) } ?: -1
+        val isDragged = d != null && d.from == i
+        // Rows between the dragged one and its target slide one row to make room.
+        val shift = when {
+            d == null || isDragged -> 0f
+            d.from < target && i in (d.from + 1)..target -> -rowPx
+            d.from > target && i in target until d.from -> rowPx
+            else -> 0f
+        }
+        val animatedShift by animateFloatAsState(
+            targetValue = shift,
+            animationSpec = if (d == null) snap() else spring(stiffness = Spring.StiffnessMediumLow),
+            label = "queueShift"
+        )
+        val currentIndex by rememberUpdatedState(i)
+        val dismissState = rememberSwipeToDismissBoxState(
+            confirmValueChange = { value ->
+                if (value == SwipeToDismissBoxValue.EndToStart) {
+                    onRemove(isManual, currentIndex)
+                    true
+                } else {
+                    false
+                }
+            }
+        )
+        SwipeToDismissBox(
+            state = dismissState,
+            enableDismissFromStartToEnd = false,
+            gesturesEnabled = drag.value == null,
+            modifier = Modifier
+                .zIndex(if (isDragged) 1f else 0f)
+                .graphicsLayer {
+                    translationY = if (isDragged) d!!.dy else animatedShift
+                    shadowElevation = if (isDragged) 12f else 0f
+                },
+            backgroundContent = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFFD64545)),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "Retirer",
+                        tint = Color.White,
+                        modifier = Modifier.padding(end = 24.dp)
+                    )
+                }
+            }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(rowHeight)
+                    .background(palette.surface)
+                    .clickable { onPlayIndex(firstIndex + i) }
+                    .padding(start = 20.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                QueueTrackLine(track, palette, offlineUi, active = false, modifier = Modifier.weight(1f))
+                Icon(
+                    imageVector = Icons.Rounded.DragHandle,
+                    contentDescription = "Déplacer",
+                    tint = palette.textMuted.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .padding(10.dp)
+                        .pointerInput(isManual, i) {
+                            detectDragGestures(
+                                onDragStart = { drag.value = QueueDrag(isManual, i, 0f) },
+                                onDragEnd = {
+                                    val cur = drag.value
+                                    drag.value = null
+                                    if (cur != null) {
+                                        val to = (cur.from + (cur.dy / rowPx).roundToInt()).coerceIn(0, tracks.lastIndex)
+                                        if (to != cur.from) onMove(isManual, cur.from, to)
+                                    }
+                                },
+                                onDragCancel = { drag.value = null },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    drag.value = drag.value?.let { it.copy(dy = it.dy + amount.y) }
+                                }
+                            )
+                        }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueSectionTitle(text: String, palette: ZSPalette) {
+    Text(
+        text = text,
+        color = palette.textMuted,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun QueueTrackLine(track: Track, palette: ZSPalette, offlineUi: OfflineUiSnapshot, active: Boolean, modifier: Modifier = Modifier) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        AsyncImage(
+            model = offlineUi.coverModel(track, 120),
+            contentDescription = track.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(palette.cardFillStrong)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                color = if (active) palette.accentLight else palette.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artistLine,
+                color = palette.textMuted,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

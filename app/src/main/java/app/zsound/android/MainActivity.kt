@@ -47,11 +47,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.zsound.android.model.CollectionKind
 import app.zsound.android.model.PlaySource
+import app.zsound.android.model.Track
 import app.zsound.android.model.formatStorageBytes
 import app.zsound.android.ui.components.ArtistPickerBottomSheet
 import app.zsound.android.ui.components.CreatePlaylistDialog
 import app.zsound.android.ui.components.FloatingGlassTabBar
 import app.zsound.android.ui.components.FloatingMiniPlayer
+import app.zsound.android.ui.components.LocalSwipeToQueue
 import app.zsound.android.ui.components.ListeningStatsScreen
 import app.zsound.android.ui.components.ProfileDrawer
 import app.zsound.android.ui.components.OfflineModeBanner
@@ -118,13 +120,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val swipeToQueue: (Track) -> Unit = { vm.player.addToQueue(it) }
         setContent {
-            ZsoundAppRoot(
-                vm = vm,
-                onPickBackupFile = {
-                    backupImportLauncher.launch(arrayOf("*/*"))
-                }
-            )
+            // Swipe a track row to the right, anywhere in the app: added to the queue.
+            CompositionLocalProvider(LocalSwipeToQueue provides swipeToQueue) {
+                ZsoundAppRoot(
+                    vm = vm,
+                    onPickBackupFile = {
+                        backupImportLauncher.launch(arrayOf("*/*"))
+                    }
+                )
+            }
         }
     }
 }
@@ -624,7 +630,10 @@ private fun ZsoundAppRoot(
                     onOpenBluetoothSettings = { vm.openBluetoothSettings() },
                     onSelectOutputDevice = { vm.selectOutputDevice(it) },
                     onSelectQueueIndex = { idx -> vm.player.playAt(idx, autoplay = true) },
-                    onMoreTrack = { vm.openTrackActions(it) }
+                    onMoreTrack = { vm.openTrackActions(it) },
+                    onMoveQueue = { manual, from, to -> vm.player.moveUpcoming(manual, from, to) },
+                    onRemoveQueue = { manual, offset -> vm.player.removeUpcoming(manual, offset) },
+                    onClearQueue = { vm.player.clearUpcoming() }
                 )
             }
         }

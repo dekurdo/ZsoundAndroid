@@ -87,8 +87,56 @@ data class PlayerUiState(
     val streamMeta: StreamMeta? = null,
     val toastMessage: String? = null,
     val sleepTimerEndMs: Long? = null,
-    val sleepAtEndOfTrack: Boolean = false
+    val sleepAtEndOfTrack: Boolean = false,
+    /** Ids of upcoming tracks the user added by hand (Lire ensuite / Ajouter à la file): they play first. */
+    val manualIds: Set<String> = emptySet()
 )
+
+/** Upcoming tracks split into the ones added by hand (played first) and the rest of the playlist or radio. */
+fun PlayerUiState.upcomingSplit(): Pair<List<Track>, List<Track>> {
+    val manual = ArrayList<Track>()
+    val next = ArrayList<Track>()
+    val seen = HashSet<String>()
+    for (t in queue.drop((index + 1).coerceAtLeast(0))) {
+        if (t.id in manualIds && seen.add(t.id)) manual.add(t) else next.add(t)
+    }
+    return manual to next
+}
+
+/** Keeps only the hand-added ids still waiting after [index]. */
+internal fun prunedManualIds(queue: List<Track>, index: Int, ids: Set<String>): Set<String> =
+    if (ids.isEmpty()) ids else ids.intersect(queue.drop((index + 1).coerceAtLeast(0)).map { it.id }.toSet())
+
+/** Moves one element to the final position [to] (drag & drop in the queue). */
+internal fun <T> List<T>.movedTo(from: Int, to: Int): List<T> {
+    if (from !in indices) return this
+    val m = toMutableList()
+    val item = m.removeAt(from)
+    m.add(to.coerceIn(0, m.size), item)
+    return m
+}
+
+object ZsTrackDuration {
+    /** Extra seconds of stream past the catalog length tolerated before playback is cut at the real end. */
+    const val SILENT_TAIL_TOLERANCE = 4.0
+
+    /**
+     * Playback length of a track. A stream or file notably longer than the catalog length carries a silent
+     * tail (e.g. a video with minutes of blank after the song): the catalog length wins and playback stops there.
+     */
+    fun resolve(trackSeconds: Int, streamDuration: Double?, assetDuration: Double?): Double {
+        val validStream = if (streamDuration != null && streamDuration.isFinite() && streamDuration > 0) streamDuration else 0.0
+        val validTrack = if (trackSeconds > 0) trackSeconds.toDouble() else 0.0
+        val validAsset = if (assetDuration != null && assetDuration.isFinite() && assetDuration > 0) assetDuration else 0.0
+        if (validTrack > 30 && maxOf(validStream, validAsset) > validTrack + SILENT_TAIL_TOLERANCE) return validTrack
+        val bestKnown = if (validStream > 0) validStream else validTrack
+        if (bestKnown > 0) {
+            if (validAsset > 0 && abs(validAsset - bestKnown) <= 3.0) return validAsset
+            return bestKnown
+        }
+        return validAsset
+    }
+}
 
 /** AudioTrack handles speed itself, so Media3 would size its buffer for 8x. The app never exceeds 2x. */
 @OptIn(UnstableApi::class)
@@ -388,12 +436,33 @@ class PlayerController(
                         }
                         _clock.update { prev ->
                             val keepPrev = prev.durationSec.takeIf { d -> abs(d - dur) < 1.0 } ?: dur
-                            PlaybackClockState(currentTimeSec = posSec, durationSec = max(dur, keepPrev))
+                            val shown = max(dur, keepPrev)
+                            // The bar and the timers never go past the real end.
+                            PlaybackClockState(currentTimeSec = if (shown > 0) min(posSec, shown) else posSec, durationSec = shown)
                         }
                         checkCrossfadeWindow(posSec, dur)
+                        endAtRealEndIfNeeded(s, posSec, dur, playerDurSec)
                     }
                 }
             }
+        }
+    }
+
+    private var endedEarlyFor: String? = null
+
+    /**
+     * Silent tail: the stream runs past the real song. Ends the track at its real length, or after 2.5 s of
+     * digital silence in the last 20 % (ZS Audio Engine detector) when the catalog length is missing.
+     */
+    private fun endAtRealEndIfNeeded(s: PlayerUiState, posSec: Double, dur: Double, playerDurSec: Double) {
+        val cur = s.current ?: return
+        if (posSec < dur * 0.5) endedEarlyFor = null
+        if (!s.isPlaying || isCrossfading || dur <= 30 || endedEarlyFor == cur.id) return
+        val pastRealEnd = playerDurSec > dur + ZsTrackDuration.SILENT_TAIL_TOLERANCE && posSec >= dur + 0.5
+        val silentTail = posSec >= dur * 0.8 && (processors[activePlayer]?.trailingSilenceSec ?: 0.0) >= 2.5
+        if (pastRealEnd || silentTail) {
+            endedEarlyFor = cur.id
+            handleTrackEnded()
         }
     }
 
@@ -407,17 +476,8 @@ class PlayerController(
         }
     }
 
-    private fun resolveDuration(trackSeconds: Int, streamDuration: Double?, assetDuration: Double?): Double {
-        val validStream = if (streamDuration != null && streamDuration.isFinite() && streamDuration > 0) streamDuration else 0.0
-        val validTrack = if (trackSeconds > 0) trackSeconds.toDouble() else 0.0
-        val bestKnown = if (validStream > 0) validStream else validTrack
-        val validAsset = if (assetDuration != null && assetDuration.isFinite() && assetDuration > 0) assetDuration else 0.0
-        if (bestKnown > 0) {
-            if (validAsset > 0 && abs(validAsset - bestKnown) <= 3.0) return validAsset
-            return bestKnown
-        }
-        return validAsset
-    }
+    private fun resolveDuration(trackSeconds: Int, streamDuration: Double?, assetDuration: Double?): Double =
+        ZsTrackDuration.resolve(trackSeconds, streamDuration, assetDuration)
 
     fun playList(tracks: List<Track>, startAt: Int = 0, source: PlaySource? = null, overrideShuffle: Boolean? = null) {
         if (tracks.isEmpty()) return
@@ -523,6 +583,7 @@ class PlayerController(
             it.copy(
                 index = i,
                 current = track,
+                manualIds = prunedManualIds(it.queue, i, it.manualIds),
                 isPlaying = autoplay,
                 isLoading = autoplay,
                 isBuffering = autoplay,
@@ -797,8 +858,9 @@ class PlayerController(
         val idx = _state.value.index
         if (next) {
             originalOrder = q
-            val upcoming = q.drop(idx + 1).shuffled()
-            _state.update { it.copy(shuffle = true, queue = q.take(idx + 1) + upcoming) }
+            // Tracks added by hand stay first; only the rest is shuffled.
+            val (manual, rest) = _state.value.upcomingSplit()
+            _state.update { it.copy(shuffle = true, queue = q.take(idx + 1) + manual + rest.shuffled()) }
         } else {
             val orig = originalOrder ?: q
             originalOrder = null
@@ -823,7 +885,9 @@ class PlayerController(
         }
         val mutable = s.queue.toMutableList()
         mutable.add((s.index + 1).coerceAtMost(mutable.size), track)
-        _state.update { it.copy(queue = mutable) }
+        _state.update { it.copy(queue = mutable, manualIds = it.manualIds + track.id) }
+        if (!isCrossfading) cancelCrossfade()
+        triggerProactivePreload()
         showToast("Sera lu ensuite")
     }
 
@@ -833,8 +897,54 @@ class PlayerController(
             playList(listOf(track), source = PlaySource(track.title, app.zsound.android.model.CollectionKind.SHELF))
             return
         }
-        _state.update { it.copy(queue = it.queue + track) }
+        // After the other tracks added by hand, before the rest of the playlist.
+        val insertAt = (s.index + 1 + s.upcomingSplit().first.size).coerceAtMost(s.queue.size)
+        val mutable = s.queue.toMutableList()
+        mutable.add(insertAt, track)
+        _state.update { it.copy(queue = mutable, manualIds = it.manualIds + track.id) }
+        if (insertAt == s.index + 1) {
+            if (!isCrossfading) cancelCrossfade()
+            triggerProactivePreload()
+        }
         showToast("Ajouté à la file d'attente")
+    }
+
+    /** Drag & drop inside one section of the queue sheet (added by hand, or "À suivre"). */
+    fun moveUpcoming(manual: Boolean, from: Int, to: Int) {
+        if (from == to) return
+        val s = _state.value
+        val (m, n) = s.upcomingSplit()
+        val newM = if (manual) m.movedTo(from, to) else m
+        val newN = if (manual) n else n.movedTo(from, to)
+        _state.update { it.copy(queue = s.queue.take(s.index + 1) + newM + newN) }
+        if (!isCrossfading) cancelCrossfade()
+        triggerProactivePreload()
+    }
+
+    /** Removes one row of the queue sheet, by its position in its section; the current track keeps playing. */
+    fun removeUpcoming(manual: Boolean, offset: Int) {
+        val s = _state.value
+        val (m, n) = s.upcomingSplit()
+        val removed = (if (manual) m else n).getOrNull(offset) ?: return
+        val newM = if (manual) m.filterIndexed { i, _ -> i != offset } else m
+        val newN = if (manual) n else n.filterIndexed { i, _ -> i != offset }
+        _state.update {
+            it.copy(
+                queue = s.queue.take(s.index + 1) + newM + newN,
+                manualIds = if (manual) it.manualIds - removed.id else it.manualIds
+            )
+        }
+        if (offset == 0 && (manual || m.isEmpty()) && !isCrossfading) cancelCrossfade()
+        triggerProactivePreload()
+    }
+
+    /** "Tout effacer": empties everything after the current track, which keeps playing. */
+    fun clearUpcoming() {
+        val s = _state.value
+        if (s.index + 1 >= s.queue.size) return
+        if (!isCrossfading) cancelCrossfade()
+        _state.update { it.copy(queue = s.queue.take(s.index + 1), manualIds = emptySet()) }
+        showToast("File d'attente vidée")
     }
 
     fun setCrossfadeSeconds(sec: Double) {
@@ -1133,6 +1243,7 @@ class PlayerController(
             it.copy(
                 index = nextIdx,
                 current = nextTrack,
+                manualIds = prunedManualIds(it.queue, nextIdx, it.manualIds),
                 streamMeta = standbyStreamMeta,
                 isPlaying = true,
                 isLoading = false,
@@ -1217,6 +1328,7 @@ class PlayerController(
             it.copy(
                 index = nextIdx,
                 current = nextTrack,
+                manualIds = prunedManualIds(it.queue, nextIdx, it.manualIds),
                 streamMeta = standbyStreamMeta,
                 isPlaying = true,
                 isLoading = false,

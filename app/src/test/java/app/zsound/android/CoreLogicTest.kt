@@ -39,6 +39,10 @@ import app.zsound.android.player.PlayerUiState
 import app.zsound.android.player.ZsQualityAudioProcessor
 import app.zsound.android.player.ZsQualityDspMath
 import app.zsound.android.player.ZsQualityProfile
+import app.zsound.android.player.ZsTrackDuration
+import app.zsound.android.player.movedTo
+import app.zsound.android.player.prunedManualIds
+import app.zsound.android.player.upcomingSplit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
@@ -899,5 +903,39 @@ class CoreLogicTest {
         // 12 ms fade-in starts near silence, then the Natural profile leaves the level untouched.
         assertTrue(out.get(0) < 0.01f)
         assertEquals(0.5f, out.get(1_999), 0.001f)
+        assertEquals(0.0, processor.trailingSilenceSec, 0.0)
+
+        // 3 s of digital silence is reported; one audible sample resets it.
+        val silent = ByteBuffer.allocateDirect(4 * 144_000).order(ByteOrder.nativeOrder())
+        repeat(144_000) { silent.putFloat(0.0002f) }
+        silent.flip()
+        processor.queueInput(silent)
+        assertEquals(3.0, processor.trailingSilenceSec, 0.001)
+        val loud = ByteBuffer.allocateDirect(4 * 10).order(ByteOrder.nativeOrder())
+        repeat(10) { loud.putFloat(0.3f) }
+        loud.flip()
+        processor.queueInput(loud)
+        assertEquals(0.0, processor.trailingSilenceSec, 0.0)
+    }
+
+    @Test
+    fun manualQueueGoesFirstAndMoves() {
+        fun t(id: String) = Track(id = id, title = id, artist = "A")
+        val state = PlayerUiState(queue = listOf(t("cur"), t("p1"), t("m1"), t("p2"), t("m2")), index = 0, manualIds = setOf("m1", "m2"))
+        val (manual, next) = state.upcomingSplit()
+        assertEquals(listOf("m1", "m2"), manual.map { it.id })
+        assertEquals(listOf("p1", "p2"), next.map { it.id })
+        assertEquals(setOf("m2"), prunedManualIds(state.queue, 2, state.manualIds))
+        assertEquals(listOf("b", "c", "a"), listOf("a", "b", "c").movedTo(0, 2))
+        assertEquals(listOf("c", "a", "b"), listOf("a", "b", "c").movedTo(2, 0))
+    }
+
+    @Test
+    fun silentTailUsesTheRealLength() {
+        // POLITIE-like case: a 237 s stream for a 164 s song plays 164 s.
+        assertEquals(164.0, ZsTrackDuration.resolve(164, 237.0, null), 0.0)
+        assertEquals(164.0, ZsTrackDuration.resolve(164, 164.6, 237.0), 0.0)
+        assertEquals(165.4, ZsTrackDuration.resolve(164, 165.2, 165.4), 0.0)
+        assertEquals(237.0, ZsTrackDuration.resolve(0, 237.0, null), 0.0)
     }
 }
