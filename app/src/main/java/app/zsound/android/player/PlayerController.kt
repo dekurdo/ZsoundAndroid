@@ -143,6 +143,8 @@ object ZsTrackDuration {
         val asset = valid(assetDuration)
         val known = (if (stream > 0) listOf(stream) else listOf(valid(officialSeconds), trackSeconds.toDouble())).filter { it > 0 }
         if (asset > 0) {
+            // A local file shorter than every known length: the file is right.
+            if (stream == 0.0 && known.all { it > asset }) return asset
             if (known.any { abs(asset - it) <= 3.0 }) return asset
             // Some players report twice the real length of a YouTube M4A.
             known.firstOrNull { abs(asset - 2 * it) <= 6.0 }?.let { return it }
@@ -151,14 +153,21 @@ object ZsTrackDuration {
     }
 
     /**
-     * True when the silence heard at [position] is the end of the song: from 85 % on, 1.3 s close to the expected
+     * Where the audio really ends: a stream longer than its official catalog length carries a blank tail.
+     * 0 for [officialSeconds] means no official length is known, so nothing is cut.
+     */
+    fun trueEnd(stream: Double?, officialSeconds: Int): Double? =
+        if (needsOfficialAudio(officialSeconds, stream)) officialSeconds.toDouble() else stream
+
+    /**
+     * True when the silence heard at [position] is the end of the song: from 85 % on, 1.2 s close to the expected
      * end, 2.5 s before that so a dramatic pause is never cut.
      */
     fun endsOnSilence(position: Double, duration: Double, trackSeconds: Int, silence: Double): Boolean {
         if (duration <= 30) return false
         val expected = if (trackSeconds > 30) min(duration, trackSeconds.toDouble()) else duration
         if (position < expected * 0.85) return false
-        return silence >= if (position >= expected - 15) 1.3 else 2.5
+        return silence >= if (position >= expected - 15) 1.2 else 2.5
     }
 }
 
@@ -296,7 +305,7 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            _state.value.current?.let { scheduleRetry(it) }
+            _state.value.current?.let { scheduleRetry(it, refused = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) }
         }
     }
 
@@ -391,8 +400,8 @@ class PlayerController(
             .also { processors[it] = processor }
     }
 
-    /** Silent retry after 1, 2, 4 then 8 s. Offline, it waits for the network instead of using up the attempts. */
-    private fun scheduleRetry(track: Track) {
+    /** Silent retry after 1, 2, 4 then 8 s, at once when the address was refused ([refused]: 403, 410). Offline, it waits for the network instead of using up the attempts. */
+    private fun scheduleRetry(track: Track, refused: Boolean = false) {
         fallbackJob?.cancel()
         retryJob?.cancel()
         clearGapless()
@@ -405,7 +414,7 @@ class PlayerController(
             showToast("Connexion instable · Réessaie dans un instant")
             return
         }
-        val waitMs = 1_000L shl retryAttempt
+        val waitMs = if (refused && retryAttempt == 0) 0L else 1_000L shl retryAttempt
         retryAttempt++
         retryJob = scope.launch {
             delay(waitMs)
@@ -497,7 +506,9 @@ class PlayerController(
         val cur = s.current ?: return
         if (posSec < dur * 0.5) endedEarlyFor = null
         if (!s.isPlaying || isCrossfading || endedEarlyFor == cur.id) return
-        if (ZsTrackDuration.endsOnSilence(posSec, dur, cur.seconds, processors[activePlayer]?.trailingSilenceSec ?: 0.0)) {
+        val silence = processors[activePlayer]?.trailingSilenceSec ?: 0.0
+        // A file with a blank tail (older download) also stops at the official end.
+        if ((dur > 30 && posSec > dur + 0.5) || ZsTrackDuration.endsOnSilence(posSec, dur, knownSeconds(cur).toInt(), silence)) {
             endedEarlyFor = cur.id
             _clock.update { it.copy(durationSec = it.currentTimeSec) }
             handleTrackEnded()
@@ -519,6 +530,39 @@ class PlayerController(
 
     /** Length shown before the audio is loaded: the official song's when it is known, else the catalog's. */
     private fun knownSeconds(track: Track): Double = resolveDuration(track, null, null)
+
+    /**
+     * Stream length cut at the official one when the stream carries a blank tail. A clip playing itself has no
+     * official length to compare with, so it is left whole.
+     */
+    private fun trueLength(stream: Double?, audioId: String, track: Track): Double? {
+        val catalog = ZsOfficialAudio.ref(track.id)?.takeIf { it.id == audioId }?.track?.seconds ?: 0
+        val official = when {
+            catalog > 0 -> catalog
+            audioId == track.id && !AudioVersionFilter.isExplicitClip(track) -> track.seconds
+            else -> 0
+        }
+        return ZsTrackDuration.trueEnd(stream, official)
+    }
+
+    /** A downloaded track keeps its saved metadata: its cover is the one stored for offline use. */
+    private fun officialized(track: Track): Track =
+        if (offline.getLocalAudioFile(track.id) == null) ZsOfficialAudio.display(track) else track
+
+    /** Shows the official metadata as soon as it is known, in the queue, the preloaded track and the player. */
+    private fun applyOfficialMetadata(id: String) {
+        scope.launch {
+            val s = _state.value
+            standbyTrack?.takeIf { it.id == id }?.let { standbyTrack = officialized(it) }
+            if (s.current?.id != id && s.queue.none { it.id == id }) return@launch
+            _state.update { st ->
+                st.copy(
+                    queue = st.queue.map { if (it.id == id) officialized(it) else it },
+                    current = st.current?.let { if (it.id == id) officialized(it) else it }
+                )
+            }
+        }
+    }
 
     /** Debug builds, or `adb shell setprop log.tag.ZsTTFA DEBUG` on a release build. */
     private fun logFirstAudio(posSec: Double) {
@@ -612,7 +656,7 @@ class PlayerController(
         loadJob?.cancel()
         fallbackJob?.cancel()
         commitListen()
-        val track = q[i]
+        val track = officialized(q[i])
         listenedTrack = track
         listenedSeconds = 0
         lastWholeSecond = -1
@@ -636,6 +680,7 @@ class PlayerController(
             it.copy(
                 index = i,
                 current = track,
+                queue = if (it.queue.getOrNull(i)?.id == track.id) it.queue.toMutableList().apply { set(i, track) } else it.queue,
                 manualIds = prunedManualIds(it.queue, i, it.manualIds),
                 isPlaying = autoplay,
                 isLoading = autoplay,
@@ -719,13 +764,16 @@ class PlayerController(
             val isDiskCached = cached != null || AudioDiskCache.hasPrefix(audioId, fmt)
             if (cached == null) AudioDiskCache.rememberFormat(audioId, fmt, effective, loudnessDb)
 
-            val authDur = resolveDuration(track, fmt.durationSeconds ?: resolved?.durationSeconds, null)
+            val streamDur = fmt.durationSeconds ?: resolved?.durationSeconds
+            val trueDur = trueLength(streamDur, audioId, track)
+            val clipEndSec = trueDur.takeIf { it != streamDur }
+            val authDur = resolveDuration(track, trueDur, null)
             if (authDur > 0) {
                 activeAuthoritativeDuration = authDur
                 _clock.update { it.copy(durationSec = authDur) }
             }
             activeLoudnessDb = loudnessDb
-            activePlayer.setMediaSource(buildStreamSource(track, audioId, fmt))
+            activePlayer.setMediaSource(buildStreamSource(track, audioId, fmt, clipEndSec))
             if (resumeMs > 1000L) activePlayer.seekTo(resumeMs)
             activePlayer.playbackParameters = PlaybackParameters(prefs.playbackSpeed.toFloat())
             activePlayer.prepare()
@@ -759,7 +807,7 @@ class PlayerController(
                         ) {
                             val posMs = runCatching { activePlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(resumeMs)
                             AudioDiskCache.rememberFormat(audioId, fallbackFmt, AudioQuality.NORMAL, loudnessDb)
-                            activePlayer.setMediaSource(buildStreamSource(track, audioId, fallbackFmt))
+                            activePlayer.setMediaSource(buildStreamSource(track, audioId, fallbackFmt, clipEndSec))
                             if (posMs > 1000L) activePlayer.seekTo(posMs)
                             activePlayer.prepare()
                             activePlayer.playWhenReady = true
@@ -809,11 +857,25 @@ class PlayerController(
         DefaultMediaSourceFactory(DefaultDataSource.Factory(context))
             .createMediaSource(buildMediaItem(track, uri, track.id, artworkUri))
 
-    private fun buildStreamSource(track: Track, audioId: String, format: AudioFormat, writeToCache: Boolean = true): MediaSource =
+    private fun buildStreamSource(
+        track: Track,
+        audioId: String,
+        format: AudioFormat,
+        clipEndSec: Double?,
+        writeToCache: Boolean = true
+    ): MediaSource =
         DefaultMediaSourceFactory(AudioDiskCache.buildDataSourceFactory(format.userAgent, writeToCache))
-            .createMediaSource(buildMediaItem(track, format.url, AudioDiskCache.cacheKey(audioId, format)))
+            .createMediaSource(buildMediaItem(track, format.url, AudioDiskCache.cacheKey(audioId, format), clipEndSec = clipEndSec))
 
-    private fun buildMediaItem(track: Track, url: String, cacheKey: String, artworkUriOverride: Uri? = null): MediaItem {
+    /** [clipEndSec]: official end of a stream with a blank tail; the next track then follows it without a gap. */
+    private fun buildMediaItem(
+        source: Track,
+        url: String,
+        cacheKey: String,
+        artworkUriOverride: Uri? = null,
+        clipEndSec: Double? = null
+    ): MediaItem {
+        val track = officialized(source)
         val artUri = artworkUriOverride ?: track.thumbnail.takeIf { it.isNotEmpty() }?.let(Uri::parse)
         val meta = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -826,6 +888,13 @@ class PlayerController(
             .setCustomCacheKey(cacheKey)
             .setUri(url)
             .setMediaMetadata(meta)
+            .apply {
+                if (clipEndSec != null) {
+                    // Catalog lengths are rounded to the second.
+                    val endMs = ((clipEndSec + 0.5) * 1000).toLong()
+                    setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(endMs).build())
+                }
+            }
             .build()
     }
 
@@ -1024,7 +1093,7 @@ class PlayerController(
             for (t in picks) {
                 if (offline.getLocalAudioFile(t.id) != null) continue
                 runCatching { resolveCached(t) }
-                val thumb = sizedThumb(t.thumbnail, 544)
+                val thumb = sizedThumb(officialized(t).thumbnail, 544)
                 if (thumb.isNotEmpty()) {
                     imageLoader.enqueue(ImageRequest.Builder(context).data(thumb).build())
                 }
@@ -1038,7 +1107,7 @@ class PlayerController(
         if (!prewarmedIds.add(track.id) && streamCache.containsKey(track.id)) return
         scope.launch(Dispatchers.IO) {
             runCatching { resolveCached(track) }
-            val thumb = sizedThumb(track.thumbnail, 800)
+            val thumb = sizedThumb(officialized(track).thumbnail, 800)
             if (thumb.isNotEmpty()) {
                 Coil.imageLoader(context).enqueue(ImageRequest.Builder(context).data(thumb).build())
             }
@@ -1240,12 +1309,14 @@ class PlayerController(
                     ?: return@launch
                 val label = if (cached != null) StreamMeta.CACHE_LABEL else if (isCell) "Cellulaire" else "Wi-Fi"
                 standbyLoudnessDb = if (cached != null) cached.loudnessDb else resolved?.loudnessDb
-                standbyAuthoritativeDuration = resolveDuration(nextTrack, fmt.durationSeconds ?: resolved?.durationSeconds, null).takeIf { it > 0 }
+                val audioId = resolved?.videoId ?: ZsOfficialAudio.idFor(nextTrack.id)
+                val streamDur = fmt.durationSeconds ?: resolved?.durationSeconds
+                val trueDur = trueLength(streamDur, audioId, nextTrack)
+                standbyAuthoritativeDuration = resolveDuration(nextTrack, trueDur, null).takeIf { it > 0 }
                 standbyStreamMeta = StreamMeta(req, eff, fmt.codec, fmt.kbps, fmt.sampleRate, label, fmt.bitDepth)
                 standbyPlayer.volume = 0f
                 applyBoost(standbyPlayer, standbyLoudnessDb)
-                val audioId = resolved?.videoId ?: ZsOfficialAudio.idFor(nextTrack.id)
-                val build = { buildStreamSource(nextTrack, audioId, fmt, writeToCache = false) }
+                val build = { buildStreamSource(nextTrack, audioId, fmt, trueDur.takeIf { it != streamDur }, writeToCache = false) }
                 standbySource = build
                 standbyPlayer.setMediaSource(build())
                 standbyPlayer.prepare()
@@ -1290,7 +1361,7 @@ class PlayerController(
         val imageLoader = Coil.imageLoader(context)
         if (s.index > 0 && q.indices.contains(s.index - 1)) {
             val prevTrack = q[s.index - 1]
-            val prevThumb = sizedThumb(prevTrack.thumbnail, 800)
+            val prevThumb = sizedThumb(officialized(prevTrack).thumbnail, 800)
             if (prevThumb.isNotEmpty()) {
                 imageLoader.enqueue(ImageRequest.Builder(context).data(prevThumb).build())
             }
@@ -1308,11 +1379,12 @@ class PlayerController(
             val idx = s.index + offset
             if (idx !in q.indices) break
             val t = q[idx]
-            val thumb = sizedThumb(t.thumbnail, 800)
-            if (thumb.isNotEmpty()) {
-                imageLoader.enqueue(ImageRequest.Builder(context).data(thumb).build())
-            }
             scope.launch(Dispatchers.IO + preload) {
+                runCatching { resolveCached(t) } // first: it gives the official cover
+                val thumb = sizedThumb(officialized(t).thumbnail, 800)
+                if (thumb.isNotEmpty()) {
+                    imageLoader.enqueue(ImageRequest.Builder(context).data(thumb).build())
+                }
                 runCatching {
                     val res = resolveCached(t)
                     ensureActive()
@@ -1498,6 +1570,7 @@ class PlayerController(
         val res = ZsoundAudioExtractor.resolve(track, urgent = urgent)
         if (streamCache.size > 160) streamCache.clear()
         streamCache[track.id] = res
+        applyOfficialMetadata(track.id)
         return res
     }
 

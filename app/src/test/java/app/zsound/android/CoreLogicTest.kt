@@ -955,8 +955,43 @@ class CoreLogicTest {
     }
 
     @Test
+    fun blankTailStopsAtTheOfficialEnd() {
+        assertEquals(164.0, ZsTrackDuration.trueEnd(237.0, 164)!!, 0.0)
+        assertEquals(166.4, ZsTrackDuration.trueEnd(166.4, 164)!!, 0.0)
+        assertEquals(237.0, ZsTrackDuration.trueEnd(237.0, 0)!!, 0.0) // no official length: nothing is cut
+        assertNull(ZsTrackDuration.trueEnd(null, 164))
+        assertEquals(164.2, ZsTrackDuration.resolve(237, null, 164.2), 0.0) // shorter local file is right
+    }
+
+    @Test
+    fun officialMetadataReplacesTheClipOnes() {
+        val clip = Track(
+            "clip-meta", "Politie (Clip officiel)", "Chaine", seconds = 237,
+            thumbnail = "https://i.ytimg.com/vi/x/hqdefault.jpg", isMusicVideo = true
+        )
+        val song = Track("song-meta", "Politie", "Artiste", album = "Album", seconds = 164, thumbnail = "https://lh3.googleusercontent.com/a=w544-h544")
+        ZsOfficialAudio.remember(clip.id, song.id, 164.2, song)
+        val shown = ZsOfficialAudio.display(clip)
+        assertEquals(listOf("clip-meta", "Politie", "Artiste", song.thumbnail), listOf(shown.id, shown.title, shown.artist, shown.thumbnail))
+        assertEquals(song, ZsOfficialAudio.display(song))
+        ZsOfficialAudio.clear()
+    }
+
+    @Test
+    fun alteredVersionsAreLeftOut() {
+        assertEquals(setOf("spedup", "reverb"), AudioVersionFilter.versionTags("Politie (Sped Up + Reverb)"))
+        assertTrue(AudioVersionFilter.versionTags("Alive, Discover Olive").isEmpty())
+        assertTrue(AudioVersionFilter.isUnwantedVersion("Politie (slowed)", "politie"))
+        assertFalse(AudioVersionFilter.isUnwantedVersion("Politie (slowed)", "politie slowed"))
+        assertEquals("Politie", AudioVersionFilter.cleanTitle("Politie [Audio]"))
+        assertEquals("Politie", AudioVersionFilter.cleanTitle("Politie (HD)"))
+    }
+
+    @Test
     fun officialSongIsRememberedPerTrack() {
-        assertEquals(ZsOfficialAudio.Ref("song1", 164.2), ZsOfficialAudio.decode("song1|164.2"))
+        val saved = ZsOfficialAudio.Ref("song1", 164.2, Track("song1", "Politie", "Artiste", seconds = 164))
+        assertEquals(saved, ZsOfficialAudio.decode(ZsOfficialAudio.encode(saved)))
+        assertNull(ZsOfficialAudio.decode("song1|164.2")) // 0.0.10.2 entry without metadata: looked up again
         assertNull(ZsOfficialAudio.decode(""))
         assertNull(ZsOfficialAudio.decode(null))
         ZsOfficialAudio.remember("clip-check", "song1", 164.2)

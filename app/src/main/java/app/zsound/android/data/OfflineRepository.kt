@@ -9,6 +9,7 @@ import app.zsound.android.model.OfflineTrackEntry
 import app.zsound.android.model.ResolvedStream
 import app.zsound.android.model.Track
 import app.zsound.android.model.sizedThumb
+import app.zsound.android.player.ZsTrackDuration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -216,11 +217,15 @@ class OfflineRepository(private val context: Context) {
         val partFile = File(offlineDir, "$safeId.part")
         return try {
             // Same official song as playback: YouTube Music's Titre / Vidéo pairing first.
-            var streamTid = YouTubeClient.officialSongId(tid) ?: tid
-            if (streamTid == tid && AudioVersionFilter.isExplicitClip(track)) {
-                YouTubeClient.findStudioVersion(track)?.let { streamTid = it.id }
-            }
+            val known = ZsOfficialAudio.ref(tid)
+            val song = if (known != null) null else YouTubeClient.officialSong(tid)
+                ?: if (AudioVersionFilter.isExplicitClip(track)) YouTubeClient.findStudioVersion(track) else null
+            val streamTid = known?.id ?: song?.id ?: tid
             val resolved = YouTubeClient.resolveAudio(streamTid)
+            if (song != null) {
+                val seconds = ZsTrackDuration.trueEnd(resolved.durationSeconds, song.seconds) ?: 0.0
+                ZsOfficialAudio.remember(tid, song.id, if (song.id == tid) 0.0 else seconds, song)
+            }
             val directFormats = resolved.formats.filter { !it.isHLS }
             val source = ResolvedStream(
                 formats = directFormats.ifEmpty { resolved.formats },

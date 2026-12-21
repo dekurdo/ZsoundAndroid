@@ -282,6 +282,22 @@ object AudioVersionFilter {
         RegexOption.IGNORE_CASE
     )
 
+    private val bracketTagRegex =
+        Regex("\\s*[(\\[]\\s*(?:audio|clip\\s+vid[eé]o|vid[eé]o(?:\\s+clip)?|hd|hq|4k)\\s*[)\\]]", RegexOption.IGNORE_CASE)
+
+    private val versionRegex = Regex(
+        "\\b(?:slowed|reverb|sped\\s?up|speed\\s?up|nightcore|8d|bass\\s?boosted|karaoke|live|remix|acoustic|acoustique|instrumental|cover)\\b"
+    )
+    private val alteredTags = setOf("slowed", "reverb", "spedup", "speedup", "nightcore", "8d", "bassboosted", "karaoke")
+
+    /** Markers of another version of a song (slowed, live, remix...): two tracks are the same recording only with the same ones. */
+    fun versionTags(title: String): Set<String> =
+        versionRegex.findAll(foldAscii(title)).map { it.value.filterNot(Char::isWhitespace) }.toSet()
+
+    /** Slowed, sped up, nightcore, karaoke... that the search did not ask for. */
+    fun isUnwantedVersion(title: String, query: String): Boolean =
+        ((versionTags(title) intersect alteredTags) - versionTags(query)).isNotEmpty()
+
     fun isOfficialSquareThumb(url: String): Boolean {
         val low = url.lowercase(Locale.ROOT)
         return low.contains("lh3.googleusercontent.com") ||
@@ -315,7 +331,7 @@ object AudioVersionFilter {
     }
 
     fun cleanTitle(title: String): String =
-        stripRegex.replace(title, "")
+        bracketTagRegex.replace(stripRegex.replace(title, ""), "")
             .replace("  ", " ")
             .trim { it.isWhitespace() || it == '-' || it == '|' }
 
@@ -410,7 +426,8 @@ object AudioVersionFilter {
             }
         }
 
-        val deduped = entries.map { it.track }
+        val all = entries.map { it.track }
+        val deduped = query?.let { q -> all.filterNot { isUnwantedVersion(it.title, q) } }?.ifEmpty { all } ?: all
         if (queryWantsVideo(query)) return deduped
         val cleanStudio = deduped.filter { !isExplicitClip(it) }
         return if (cleanStudio.isNotEmpty()) cleanStudio else deduped

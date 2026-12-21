@@ -65,6 +65,7 @@ class ZsoundApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(180L * 1024L * 1024L)
                     .build()
             }
+            .respectCacheHeaders(false) // a cover never changes at its address: shown at once, even offline
             .crossfade(true)
             .build()
     }

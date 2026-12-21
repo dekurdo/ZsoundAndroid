@@ -66,8 +66,8 @@ object YouTubeClient {
 
     private val searchMemCache = ConcurrentHashMap<String, CachedEntry<SearchResults>>()
     private val artistMemCache = ConcurrentHashMap<String, CachedEntry<ArtistPage>>()
-    private val studioUpgradeCache = ConcurrentHashMap<String, CachedEntry<String>>()
-    private val officialSongCache = ConcurrentHashMap<String, CachedEntry<String>>()
+    private val studioUpgradeCache = ConcurrentHashMap<String, CachedEntry<Track?>>()
+    private val officialSongCache = ConcurrentHashMap<String, CachedEntry<Track?>>()
     @Volatile
     private var newReleasesCache: CachedEntry<List<CollectionItem>>? = null
     private val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -398,26 +398,26 @@ object YouTubeClient {
     suspend fun findStudioVersion(track: Track, matchingLength: Boolean = false): Track? {
         if (!matchingLength && !AudioVersionFilter.isExplicitClip(track)) return null
         val now = System.currentTimeMillis()
-        studioUpgradeCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { cached ->
-            return if (cached.value.isEmpty()) null else track.copy(id = cached.value, isMusicVideo = false)
-        }
+        studioUpgradeCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { return it.value }
         val cleanTitle = AudioVersionFilter.cleanTitle(track.title)
         val primaryArtist = ArtistParser.splitArtistNames(track.artist).firstOrNull() ?: track.artist
         val q = listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" ")
         val candidates = if (q.isNotBlank()) runCatching { search(q) }.getOrDefault(emptyList()) else emptyList()
         val targetBase = AudioVersionFilter.normalizedBaseKey(cleanTitle, primaryArtist)
-        val sameLength = { cand: Track ->
-            !matchingLength || kotlin.math.abs(cand.seconds - track.seconds) <= ZsTrackDuration.OFFICIAL_LENGTH_TOLERANCE
+        val tags = AudioVersionFilter.versionTags(track.title)
+        val sameRecording = { cand: Track ->
+            AudioVersionFilter.versionTags(cand.title) == tags &&
+                (!matchingLength || kotlin.math.abs(cand.seconds - track.seconds) <= ZsTrackDuration.OFFICIAL_LENGTH_TOLERANCE)
         }
-        val best = candidates.filter(sameLength).firstOrNull { cand ->
+        val best = candidates.filter(sameRecording).firstOrNull { cand ->
             cand.id != track.id && !AudioVersionFilter.isExplicitClip(cand) &&
                 AudioVersionFilter.normalizedBaseKey(cand.title, cand.artist) == targetBase
-        } ?: candidates.filter(sameLength).firstOrNull { cand ->
+        } ?: candidates.filter(sameRecording).firstOrNull { cand ->
             cand.id != track.id && !AudioVersionFilter.isExplicitClip(cand) &&
                 AudioVersionFilter.cleanTitle(cand.title).contains(cleanTitle, ignoreCase = true)
         }
         if (studioUpgradeCache.size > 160) studioUpgradeCache.clear()
-        studioUpgradeCache[track.id] = CachedEntry(best?.id.orEmpty(), now + 30 * 60_000L)
+        studioUpgradeCache[track.id] = CachedEntry(best, now + 30 * 60_000L)
         return best
     }
 
@@ -1168,29 +1168,34 @@ object YouTubeClient {
      * Official song id for [seedId] in a `next` response: the seed itself when it is the song, its paired song
      * when it is a clip, null when YouTube Music has no official song for it.
      */
-    internal fun officialSongId(json: JSONObject?, seedId: String): String? {
+    internal fun officialSongId(json: JSONObject?, seedId: String): String? =
+        officialSongRow(json, seedId)?.optString("videoId")?.takeIf { it.isNotEmpty() }
+
+    private fun officialSongRow(json: JSONObject?, seedId: String): JSONObject? {
         for (item in panelItems(json)) {
             val rows = panelRows(item)
             if (rows.none { it.optString("videoId") == seedId }) continue
-            return rows.firstOrNull { isOfficialSongRow(it) }?.optString("videoId")?.takeIf { it.isNotEmpty() }
+            return rows.firstOrNull { isOfficialSongRow(it) }
         }
         return null
     }
 
-    /** The official song YouTube Music plays for [videoId] (same Titre / Vidéo pairing as its app). Cached. */
-    suspend fun officialSongId(videoId: String): String? {
-        ZsOfficialAudio.ref(videoId)?.let { return it.id }
+    /**
+     * The official song YouTube Music plays for [videoId] (same Titre / Vidéo pairing as its app), with its real
+     * title, artists, length and square artwork. Cached.
+     */
+    suspend fun officialSong(videoId: String): Track? {
         val now = System.currentTimeMillis()
-        officialSongCache[videoId]?.takeIf { it.expiresAtMs > now }?.let { return it.value.ifEmpty { null } }
+        officialSongCache[videoId]?.takeIf { it.expiresAtMs > now }?.let { return it.value }
         val body = JSONObject().apply {
             put("context", webContext())
             put("videoId", videoId)
             put("isAudioOnly", true)
         }
         val json = runCatching { postMusic("next", body) }.getOrNull() ?: return null
-        val official = officialSongId(json, videoId)
+        val official = officialSongRow(json, videoId)?.let(::parsePanelItem)
         if (officialSongCache.size > 400) officialSongCache.clear()
-        officialSongCache[videoId] = CachedEntry(official.orEmpty(), now + if (official == null) 600_000L else 6 * 3_600_000L)
+        officialSongCache[videoId] = CachedEntry(official, now + if (official == null) 600_000L else 6 * 3_600_000L)
         return official
     }
 

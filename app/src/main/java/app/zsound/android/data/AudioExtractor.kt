@@ -17,6 +17,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,40 +33,61 @@ import java.util.concurrent.TimeUnit
 
 /** Official song ("Titre") that plays for each track, kept on the device: a known clip needs no lookup at all. */
 object ZsOfficialAudio {
-    data class Ref(val id: String, val seconds: Double)
+    /** [track]: official title, artists, album, length and square artwork. */
+    @Serializable
+    data class Ref(val id: String, val seconds: Double, val track: Track? = null)
 
-    private const val LIMIT = 3000
+    private const val LIMIT = 1500
+    private val json = Json { ignoreUnknownKeys = true }
     private val refs = ConcurrentHashMap<String, Ref>()
 
     @Volatile
     private var prefs: SharedPreferences? = null
 
     fun init(context: Context) {
-        val p = context.getSharedPreferences("zs_official_audio", Context.MODE_PRIVATE)
-        prefs = p
-        p.all.forEach { (trackId, value) -> decode(value as? String)?.let { refs[trackId] = it } }
+        prefs = context.getSharedPreferences("zs_official_audio", Context.MODE_PRIVATE)
     }
 
-    internal fun decode(raw: String?): Ref? {
-        val id = raw?.substringBefore('|')?.takeIf { it.isNotEmpty() } ?: return null
-        return Ref(id, raw.substringAfter('|', "").toDoubleOrNull() ?: 0.0)
-    }
+    internal fun encode(ref: Ref): String = json.encodeToString(ref)
+
+    /** Entries of 0.0.10.2 had no metadata: they are ignored and looked up again. */
+    internal fun decode(raw: String?): Ref? =
+        raw?.takeIf { it.startsWith("{") }?.let { runCatching { json.decodeFromString<Ref>(it) }.getOrNull() }
 
     fun ref(trackId: String): Ref? = refs[trackId]
+        ?: decode(prefs?.getString(trackId, null))?.also { refs[trackId] = it }
 
     /** Id of the audio that really plays for this track. */
-    fun idFor(trackId: String): String = refs[trackId]?.id ?: trackId
+    fun idFor(trackId: String): String = ref(trackId)?.id ?: trackId
 
     /** Exact length of the official song when it replaces the track's own audio, else 0. */
-    fun replacedSeconds(trackId: String): Double = refs[trackId]?.takeIf { it.id != trackId }?.seconds ?: 0.0
+    fun replacedSeconds(trackId: String): Double = ref(trackId)?.takeIf { it.id != trackId }?.seconds ?: 0.0
 
-    fun remember(trackId: String, id: String, seconds: Double) {
-        val value = Ref(id, seconds)
+    /** [track] with its official title, artists and square artwork. The id stays the same (likes, playlists, queue). */
+    fun display(track: Track): Track {
+        val r = ref(track.id) ?: return track
+        val song = r.track?.takeIf { it.title != "Inconnu" && it.artist != "Inconnu" } ?: return track
+        if (r.id == track.id && AudioVersionFilter.isOfficialSquareThumb(track.thumbnail)) return track
+        return track.copy(
+            title = song.title,
+            artist = song.artist,
+            artistId = song.artistId ?: track.artistId,
+            artists = song.artists,
+            album = song.album.ifEmpty { track.album },
+            albumId = song.albumId ?: track.albumId,
+            seconds = if (track.seconds > 0) track.seconds else song.seconds,
+            thumbnail = if (AudioVersionFilter.isOfficialSquareThumb(song.thumbnail)) song.thumbnail else track.thumbnail,
+            isMusicVideo = r.id != track.id
+        )
+    }
+
+    fun remember(trackId: String, id: String, seconds: Double, track: Track? = null) {
+        val value = Ref(id, seconds, track)
         if (refs[trackId] == value) return
         // shortcut: drops everything at the cap, switch to LRU if lookups after a purge become noticeable
-        if (refs.size >= LIMIT) clear()
+        if ((prefs?.all?.size ?: refs.size) >= LIMIT) clear()
         refs[trackId] = value
-        prefs?.edit()?.putString(trackId, "$id|$seconds")?.apply()
+        prefs?.edit()?.putString(trackId, encode(value))?.apply()
     }
 
     fun clear() {
@@ -309,22 +334,22 @@ object ZsoundAudioExtractor {
 
     /** Official song's stream, or null when the track's own audio is the right one (or nothing better exists). */
     private suspend fun findOfficial(track: Track, own: Deferred<ResolvedStream>): ResolvedStream? {
-        var id = YouTubeClient.officialSongId(track.id)
-        if (id == track.id) {
-            ZsOfficialAudio.remember(track.id, track.id, 0.0)
+        var song = YouTubeClient.officialSong(track.id)
+        if (song?.id == track.id) {
+            ZsOfficialAudio.remember(track.id, track.id, 0.0, song)
             return null
         }
-        if (id == null && AudioVersionFilter.isExplicitClip(track)) id = YouTubeClient.findStudioVersion(track)?.id
-        if (id == null) {
+        if (song == null && AudioVersionFilter.isExplicitClip(track)) song = YouTubeClient.findStudioVersion(track)
+        if (song == null) {
             // No pairing known and longer than the song itself: look for the official audio of the same length.
             val ownSeconds = runCatching { own.await() }.getOrNull()?.durationSeconds
             if (ZsTrackDuration.needsOfficialAudio(track.seconds, ownSeconds)) {
-                id = YouTubeClient.findStudioVersion(track, matchingLength = true)?.id
+                song = YouTubeClient.findStudioVersion(track, matchingLength = true)
             }
         }
-        if (id == null || id == track.id) return null
-        val stream = resolve(id)
-        ZsOfficialAudio.remember(track.id, id, stream.durationSeconds ?: 0.0)
+        if (song == null || song.id == track.id) return null
+        val stream = resolve(song.id)
+        ZsOfficialAudio.remember(track.id, song.id, ZsTrackDuration.trueEnd(stream.durationSeconds, song.seconds) ?: 0.0, song)
         return stream
     }
 
