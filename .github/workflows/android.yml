@@ -37,7 +37,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="0.0.10.2"
+            VER="0.0.10.3"
           fi
           # Run numbers restarted at 1 with the repository move: stay above the published version codes.
           CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
@@ -88,9 +88,9 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Enchaînement sans coupure entre les titres (fondu enchaîné à 0)
-            - Démarrage plus rapide : le titre suivant est préchargé, et la version officielle de chaque clip est mémorisée sur l'appareil
-            - Fin de morceau plus précise : le silence en fin de piste est passé, et le compteur arrive à 0:00
-            - Corrigé : attente inutile au lancement d'un clip, durée erronée ou son mélangé après une lecture depuis le cache
+            - Vrais titres, artistes et pochettes carrées officielles à la place de ceux des clips dans le lecteur
+            - Versions slowed, sped up, nightcore et karaoké retirées de la recherche, sauf si tu les demandes
+            - Un son plus long que la durée officielle s'arrête à la vraie fin, et le compteur arrive à 0:00
+            - Reprise immédiate, au même endroit, quand une adresse audio a expiré
           files: Zsound-android.apk
           make_latest: true
