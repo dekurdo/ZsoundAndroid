@@ -37,7 +37,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="0.0.10"
+            VER="0.0.10.1"
           fi
           # Run numbers restarted at 1 with the repository move: stay above the published version codes.
           CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
@@ -88,9 +88,10 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Avatar en haut à droite et menu latéral Liquid Glass : stats d'écoute, récents, fil d'actualités, préférences
-            - Barre d'onglets à 3 onglets centrés (Accueil, Recherche, Bibliothèque) ; Réglages s'ouvrent depuis le menu
-            - ZS Quality : profils Naturel, ZS Signature et Basses profondes, limiteur à −1 dBTP et fondu anti-clic
-            - Lecteur plein écran : bleu Zsound uniquement sur les états actifs, périphérique sur une ligne avec badge ZS Quality
+            - Sons officiels : chaque titre est joué dans sa version « Titre » officielle, comme sur YouTube Music, à sa vraie durée
+            - File d'attente complète : titres ajoutés en priorité, glisser-déposer, balayage pour retirer, bouton Tout effacer
+            - Glisser un titre vers la droite pour l'ajouter à la file d'attente
+            - Plus de minutes de blanc en fin de morceau
+            - Connexion et synchronisation cloud retirées : tout reste sur l'appareil (sauvegarde et export JSON inchangés)
           files: Zsound-android.apk
           make_latest: true

@@ -9,6 +9,8 @@ import app.zsound.android.model.Track
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -255,22 +257,32 @@ object ZsoundAudioExtractor {
         }
         var targetId = upgradedIds[track.id] ?: track.id
         var confirmedSong = false
+        var prefetched: ResolvedStream? = null
         if (targetId == track.id) {
-            // YouTube Music's own Titre / Vidéo pairing: the official song, exactly as its app plays it.
-            val song = YouTubeClient.officialSongId(track.id)
-            when {
-                song != null && song != track.id -> {
-                    targetId = song
-                    upgradedIds[track.id] = song
-                }
-                song != null -> confirmedSong = true
-                AudioVersionFilter.isExplicitClip(track) -> YouTubeClient.findStudioVersion(track)?.let { studio ->
-                    targetId = studio.id
-                    upgradedIds[track.id] = targetId
+            // No added delay: the track's own stream loads while YouTube Music's Titre / Vidéo pairing is asked.
+            coroutineScope {
+                val direct = async { runCatching { resolve(track.id, bypassCache) }.getOrNull() }
+                val song = YouTubeClient.officialSongId(track.id)
+                val studio = if (song == null && AudioVersionFilter.isExplicitClip(track)) YouTubeClient.findStudioVersion(track) else null
+                when {
+                    song != null && song != track.id -> {
+                        targetId = song
+                        upgradedIds[track.id] = song
+                        direct.cancel()
+                    }
+                    studio != null -> {
+                        targetId = studio.id
+                        upgradedIds[track.id] = targetId
+                        direct.cancel()
+                    }
+                    else -> {
+                        confirmedSong = song != null
+                        prefetched = direct.await()
+                    }
                 }
             }
         }
-        var stream = resolve(targetId, bypassCache)
+        var stream = prefetched ?: resolve(targetId, bypassCache)
         // No pairing known and longer than the song itself: look for the official audio of the same length.
         if (targetId == track.id && !confirmedSong && ZsTrackDuration.needsOfficialAudio(track.seconds, stream.durationSeconds)) {
             YouTubeClient.findStudioVersion(track, matchingLength = true)?.let { official ->
