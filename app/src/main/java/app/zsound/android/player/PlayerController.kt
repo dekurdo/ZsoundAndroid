@@ -117,18 +117,22 @@ internal fun <T> List<T>.movedTo(from: Int, to: Int): List<T> {
 }
 
 object ZsTrackDuration {
-    /** Extra seconds of stream past the catalog length tolerated before playback is cut at the real end. */
-    const val SILENT_TAIL_TOLERANCE = 4.0
+    /** Seconds of difference still considered the same recording. */
+    const val OFFICIAL_LENGTH_TOLERANCE = 4.0
 
     /**
-     * Playback length of a track. A stream or file notably longer than the catalog length carries a silent
-     * tail (e.g. a video with minutes of blank after the song): the catalog length wins and playback stops there.
+     * A stream notably longer than the song's catalog length is not the official audio (a clip or an upload with
+     * extra minutes): the official version is looked up instead, so the song plays at its real length.
      */
+    fun needsOfficialAudio(trackSeconds: Int, streamDuration: Double?): Boolean =
+        trackSeconds > 30 && streamDuration != null && streamDuration.isFinite() &&
+            streamDuration > trackSeconds + OFFICIAL_LENGTH_TOLERANCE
+
+    /** Playback length of a track: the real length of the stream that plays, never shortened. */
     fun resolve(trackSeconds: Int, streamDuration: Double?, assetDuration: Double?): Double {
         val validStream = if (streamDuration != null && streamDuration.isFinite() && streamDuration > 0) streamDuration else 0.0
         val validTrack = if (trackSeconds > 0) trackSeconds.toDouble() else 0.0
         val validAsset = if (assetDuration != null && assetDuration.isFinite() && assetDuration > 0) assetDuration else 0.0
-        if (validTrack > 30 && maxOf(validStream, validAsset) > validTrack + SILENT_TAIL_TOLERANCE) return validTrack
         val bestKnown = if (validStream > 0) validStream else validTrack
         if (bestKnown > 0) {
             if (validAsset > 0 && abs(validAsset - bestKnown) <= 3.0) return validAsset
@@ -441,7 +445,7 @@ class PlayerController(
                             PlaybackClockState(currentTimeSec = if (shown > 0) min(posSec, shown) else posSec, durationSec = shown)
                         }
                         checkCrossfadeWindow(posSec, dur)
-                        endAtRealEndIfNeeded(s, posSec, dur, playerDurSec)
+                        endOnTrailingSilenceIfNeeded(s, posSec, dur)
                     }
                 }
             }
@@ -450,17 +454,12 @@ class PlayerController(
 
     private var endedEarlyFor: String? = null
 
-    /**
-     * Silent tail: the stream runs past the real song. Ends the track at its real length, or after 2.5 s of
-     * digital silence in the last 20 % (ZS Audio Engine detector) when the catalog length is missing.
-     */
-    private fun endAtRealEndIfNeeded(s: PlayerUiState, posSec: Double, dur: Double, playerDurSec: Double) {
+    /** Safety net when no official audio was found: 2.5 s of digital silence in the last 20 % moves on. */
+    private fun endOnTrailingSilenceIfNeeded(s: PlayerUiState, posSec: Double, dur: Double) {
         val cur = s.current ?: return
         if (posSec < dur * 0.5) endedEarlyFor = null
         if (!s.isPlaying || isCrossfading || dur <= 30 || endedEarlyFor == cur.id) return
-        val pastRealEnd = playerDurSec > dur + ZsTrackDuration.SILENT_TAIL_TOLERANCE && posSec >= dur + 0.5
-        val silentTail = posSec >= dur * 0.8 && (processors[activePlayer]?.trailingSilenceSec ?: 0.0) >= 2.5
-        if (pastRealEnd || silentTail) {
+        if (posSec >= dur * 0.8 && (processors[activePlayer]?.trailingSilenceSec ?: 0.0) >= 2.5) {
             endedEarlyFor = cur.id
             handleTrackEnded()
         }

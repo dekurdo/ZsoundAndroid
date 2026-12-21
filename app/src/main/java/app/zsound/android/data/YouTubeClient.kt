@@ -1,5 +1,6 @@
 package app.zsound.android.data
 
+import app.zsound.android.player.ZsTrackDuration
 import app.zsound.android.model.ArtistPage
 import app.zsound.android.model.ArtistParser
 import app.zsound.android.model.AudioFormat
@@ -390,8 +391,12 @@ object YouTubeClient {
         res
     }
 
-    suspend fun findStudioVersion(track: Track): Track? {
-        if (!AudioVersionFilter.isExplicitClip(track)) return null
+    /**
+     * Official audio of [track]. With [matchingLength], the track is not a known clip but its stream runs longer
+     * than the song: only a version of the song's own length (±4 s) is accepted.
+     */
+    suspend fun findStudioVersion(track: Track, matchingLength: Boolean = false): Track? {
+        if (!matchingLength && !AudioVersionFilter.isExplicitClip(track)) return null
         val now = System.currentTimeMillis()
         studioUpgradeCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { cached ->
             return if (cached.value.isEmpty()) null else track.copy(id = cached.value, isMusicVideo = false)
@@ -401,10 +406,13 @@ object YouTubeClient {
         val q = listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" ")
         val candidates = if (q.isNotBlank()) runCatching { search(q) }.getOrDefault(emptyList()) else emptyList()
         val targetBase = AudioVersionFilter.normalizedBaseKey(cleanTitle, primaryArtist)
-        val best = candidates.firstOrNull { cand ->
+        val sameLength = { cand: Track ->
+            !matchingLength || kotlin.math.abs(cand.seconds - track.seconds) <= ZsTrackDuration.OFFICIAL_LENGTH_TOLERANCE
+        }
+        val best = candidates.filter(sameLength).firstOrNull { cand ->
             cand.id != track.id && !AudioVersionFilter.isExplicitClip(cand) &&
                 AudioVersionFilter.normalizedBaseKey(cand.title, cand.artist) == targetBase
-        } ?: candidates.firstOrNull { cand ->
+        } ?: candidates.filter(sameLength).firstOrNull { cand ->
             cand.id != track.id && !AudioVersionFilter.isExplicitClip(cand) &&
                 AudioVersionFilter.cleanTitle(cand.title).contains(cleanTitle, ignoreCase = true)
         }

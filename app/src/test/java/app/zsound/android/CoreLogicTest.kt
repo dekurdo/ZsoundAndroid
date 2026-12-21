@@ -931,11 +931,13 @@ class CoreLogicTest {
     }
 
     @Test
-    fun silentTailUsesTheRealLength() {
-        // POLITIE-like case: a 237 s stream for a 164 s song plays 164 s.
-        assertEquals(164.0, ZsTrackDuration.resolve(164, 237.0, null), 0.0)
-        assertEquals(164.0, ZsTrackDuration.resolve(164, 164.6, 237.0), 0.0)
+    fun realLengthIsKeptAndLongStreamsAskForOfficialAudio() {
+        // The real length is never shortened.
+        assertEquals(237.0, ZsTrackDuration.resolve(164, 237.0, null), 0.0)
         assertEquals(165.4, ZsTrackDuration.resolve(164, 165.2, 165.4), 0.0)
-        assertEquals(237.0, ZsTrackDuration.resolve(0, 237.0, null), 0.0)
+        // POLITIE-like case: a 237 s stream for a 164 s song is not the official audio.
+        assertTrue(ZsTrackDuration.needsOfficialAudio(164, 237.0))
+        assertFalse(ZsTrackDuration.needsOfficialAudio(164, 166.0))
+        assertFalse(ZsTrackDuration.needsOfficialAudio(0, 237.0))
     }
 }

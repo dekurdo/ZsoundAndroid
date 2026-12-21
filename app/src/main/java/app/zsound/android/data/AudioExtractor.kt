@@ -1,5 +1,6 @@
 package app.zsound.android.data
 
+import app.zsound.android.player.ZsTrackDuration
 import app.zsound.android.model.AudioFormat
 import app.zsound.android.model.AudioQuality
 import app.zsound.android.model.AudioVersionFilter
@@ -259,7 +260,17 @@ object ZsoundAudioExtractor {
                 upgradedIds[track.id] = targetId
             }
         }
-        val stream = resolve(targetId, bypassCache)
+        var stream = resolve(targetId, bypassCache)
+        // Longer than the song itself (clip or upload with extra minutes): play the official audio instead.
+        if (targetId == track.id && ZsTrackDuration.needsOfficialAudio(track.seconds, stream.durationSeconds)) {
+            YouTubeClient.findStudioVersion(track, matchingLength = true)?.let { official ->
+                runCatching { resolve(official.id, bypassCache) }.getOrNull()?.let { officialStream ->
+                    targetId = official.id
+                    upgradedIds[track.id] = targetId
+                    stream = officialStream
+                }
+            }
+        }
         if (targetId != track.id) {
             putStream(track.id, stream)
         }
