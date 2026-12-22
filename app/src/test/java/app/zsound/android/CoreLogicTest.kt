@@ -41,8 +41,10 @@ import app.zsound.android.player.ZsQualityAudioProcessor
 import app.zsound.android.player.ZsQualityDspMath
 import app.zsound.android.player.ZsQualityProfile
 import app.zsound.android.player.ZsTrackDuration
+import app.zsound.android.player.enqueued
 import app.zsound.android.player.movedTo
 import app.zsound.android.player.prunedManualIds
+import app.zsound.android.player.unshuffled
 import app.zsound.android.player.upcomingSplit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -973,6 +975,8 @@ class CoreLogicTest {
         ZsOfficialAudio.remember(clip.id, song.id, 164.2, song)
         val shown = ZsOfficialAudio.display(clip)
         assertEquals(listOf("clip-meta", "Politie", "Artiste", song.thumbnail), listOf(shown.id, shown.title, shown.artist, shown.thumbnail))
+        assertEquals(164, shown.seconds) // the length of what plays, not the clip's
+        assertEquals(shown, ZsOfficialAudio.display(shown))
         assertEquals(song, ZsOfficialAudio.display(song))
         ZsOfficialAudio.clear()
     }
@@ -1011,6 +1015,68 @@ class CoreLogicTest {
         assertEquals(setOf("m2"), prunedManualIds(state.queue, 2, state.manualIds))
         assertEquals(listOf("b", "c", "a"), listOf("a", "b", "c").movedTo(0, 2))
         assertEquals(listOf("c", "a", "b"), listOf("a", "b", "c").movedTo(2, 0))
+    }
+
+    @Test
+    fun addingToTheQueueNeverDoublesNorReplaces() {
+        fun t(id: String, title: String = id) = Track(id = id, title = title, artist = "A", seconds = 200)
+        val state = PlayerUiState(
+            queue = listOf(t("cur"), t("m1"), t("p1"), t("p2")), index = 0, current = t("cur"), manualIds = setOf("m1")
+        )
+        fun ids(track: Track, first: Boolean) = state.enqueued(track, first).map { it.id }
+        assertEquals(listOf("cur", "m1", "new", "p1", "p2"), ids(t("new"), false))
+        assertEquals(listOf("cur", "new", "m1", "p1", "p2"), ids(t("new"), true))
+        assertEquals(listOf("cur", "m1", "p2", "p1"), ids(t("p2"), false)) // moved, not doubled
+        assertEquals(listOf("cur", "m1", "x", "p2"), ids(t("x", "p1 (Clip officiel)"), false)) // same song, other id
+        assertEquals(listOf("cur", "m1", "cur", "p1", "p2"), ids(t("cur"), false)) // heard again later
+    }
+
+    @Test
+    fun shuffleOffKeepsTheTracksAddedByHand() {
+        fun t(id: String) = Track(id = id, title = id, artist = "A")
+        val original = listOf(t("a"), t("b"), t("c"), t("d"))
+        val shuffled = PlayerUiState(
+            queue = listOf(t("c"), t("b"), t("m"), t("d"), t("a"), t("radio")), index = 1, current = t("b"), manualIds = setOf("m")
+        )
+        val (queue, index) = shuffled.unshuffled(original)
+        assertEquals(listOf("a", "b", "m", "c", "d", "radio"), queue.map { it.id })
+        assertEquals("b", queue[index].id)
+        // The current track itself was added by hand: it is not in the original order.
+        val (queue2, index2) = shuffled.copy(index = 2, current = t("m"), manualIds = emptySet()).unshuffled(original)
+        assertEquals("m", queue2[index2].id)
+        assertEquals(listOf("c", "b", "m", "a", "d", "radio"), queue2.map { it.id })
+    }
+
+    @Test
+    fun clipsFindTheirStudioVersionInTheCatalog() {
+        val art = "https://lh3.googleusercontent.com/a"
+        fun song(id: String, title: String, artist: String, sec: Int) = Track(id, title, artist, album = "Album", seconds = sec, thumbnail = art)
+        fun clip(title: String, artist: String) = Track("clip", title, artist, seconds = 226, isMusicVideo = true)
+        assertTrue(AudioVersionFilter.isStudioVersionOf(song("s", "DES PIGES", "Ninho", 136), clip("DES PIGES", "Ninho")))
+        assertTrue(AudioVersionFilter.isStudioVersionOf(song("s", "GROKUWA", "Gazo", 190), clip("GAZO - GROKUWA", "Gazo")))
+        assertTrue(
+            AudioVersionFilter.isStudioVersionOf(
+                song("s", "Mobali (avec Benash et Damso)", "Siboy", 209), clip("Mobali (Clip Officiel) (feat. Benash & Damso)", "Siboy")
+            )
+        )
+        assertFalse(AudioVersionFilter.isStudioVersionOf(song("s", "DIE", "Gazo", 241), clip("DIEGO", "Gazo")))
+        assertFalse(AudioVersionFilter.isStudioVersionOf(song("s", "Politie (Remix)", "A", 200), clip("Politie", "A")))
+        assertFalse(AudioVersionFilter.isStudioVersionOf(song("s", "Politie", "B", 200), clip("Politie", "A")))
+    }
+
+    @Test
+    fun sameSongIsListedOnce() {
+        fun t(id: String, title: String, sec: Int, artist: String = "A") = Track(id, title, artist, seconds = sec)
+        val list = listOf(t("1", "Titre", 180), t("2", "Titre (Clip officiel)", 182), t("3", "Titre", 240), t("1", "Titre", 180), t("4", "\u611b", 180), t("5", "\u5922", 180))
+        assertEquals(listOf("1", "3", "4", "5"), AudioVersionFilter.newSongs(list).map { it.id })
+        assertEquals(listOf("3"), AudioVersionFilter.newSongs(list.take(3), existing = listOf(t("9", "Titre", 181))).map { it.id })
+    }
+
+    @Test
+    fun audioRequestsAlwaysAskForARange() {
+        assertTrue(YouTubeClient.needsRangeHeader("rr3---sn-4g5e6nz7.googlevideo.com", null))
+        assertFalse(YouTubeClient.needsRangeHeader("rr3---sn-4g5e6nz7.googlevideo.com", "bytes=100-"))
+        assertFalse(YouTubeClient.needsRangeHeader("music.youtube.com", null))
     }
 
     @Test

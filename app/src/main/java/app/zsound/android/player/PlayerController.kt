@@ -20,6 +20,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -36,7 +37,6 @@ import app.zsound.android.data.LibraryRepository
 import app.zsound.android.data.OfflineRepository
 import app.zsound.android.data.RecommendationEngine
 import app.zsound.android.data.SavedSession
-import app.zsound.android.BuildConfig
 import app.zsound.android.data.YouTubeClient
 import app.zsound.android.data.ZsOfficialAudio
 import app.zsound.android.data.ZsoundAudioExtractor
@@ -106,6 +106,29 @@ fun PlayerUiState.upcomingSplit(): Pair<List<Track>, List<Track>> {
         if (t.id in manualIds && seen.add(t.id)) manual.add(t) else next.add(t)
     }
     return manual to next
+}
+
+/**
+ * Queue once [track] is added by hand: right after the current one ([first]) or after the other hand-added tracks.
+ * A song already waiting is moved, never doubled.
+ */
+internal fun PlayerUiState.enqueued(track: Track, first: Boolean): List<Track> {
+    val (manual, next) = upcomingSplit()
+    val m = manual.filterNot { AudioVersionFilter.isSameSong(it, track) }
+    val n = next.filterNot { AudioVersionFilter.isSameSong(it, track) }
+    return queue.take(index + 1) + (if (first) listOf(track) + m else m + track) + n
+}
+
+/** Queue and index when shuffle is turned off: [original] order again, tracks added since then are kept. */
+internal fun PlayerUiState.unshuffled(original: List<Track>): Pair<List<Track>, Int> {
+    val manual = upcomingSplit().first
+    val at = original.indexOfFirst { it.id == current?.id }
+    val head = if (at >= 0) original.take(at + 1) else queue.take(index + 1)
+    val placed = (head + manual).map { it.id }.toSet()
+    val known = original.map { it.id }.toSet()
+    val tail = original.drop(at + 1).filterNot { it.id in placed } +
+        queue.drop(index + 1).filterNot { it.id in known || it.id in placed }
+    return (head + manual + tail) to head.lastIndex
 }
 
 /** Keeps only the hand-added ids still waiting after [index]. */
@@ -238,6 +261,8 @@ class PlayerController(
     private var crossfadeJob: Job? = null
     private var toastJob: Job? = null
     private var mixJob: Job? = null
+    private var radioJob: Job? = null
+    private var radioSeedId: String? = null
 
     private var activeLoudnessDb: Double? = null
     private var outgoingLoudnessDb: Double? = null
@@ -305,7 +330,7 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            _state.value.current?.let { scheduleRetry(it, refused = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) }
+            _state.value.current?.let { scheduleRetry(it, refused = isRefused("lecture", error)) }
         }
     }
 
@@ -321,7 +346,10 @@ class PlayerController(
         override fun onPlayerError(error: PlaybackException) {
             val failedTrack = standbyTrack
             standbyReady = false
-            if (failedTrack != null) {
+            if (isRefused("préchargement", error)) {
+                streamCache.clear()
+                ZsoundAudioExtractor.onRefused()
+            } else if (failedTrack != null) {
                 streamCache.remove(failedTrack.id)
                 ZsoundAudioExtractor.evict(failedTrack.id)
             }
@@ -400,6 +428,13 @@ class PlayerController(
             .also { processors[it] = processor }
     }
 
+    /** True when the server refused the address (expired, 403, 410). Logs the reason of every player error. */
+    private fun isRefused(where: String, error: PlaybackException): Boolean {
+        val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        Log.w("ZsPlayer", "Erreur $where : ${error.errorCodeName}, HTTP ${code ?: "-"}")
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+    }
+
     /** Silent retry after 1, 2, 4 then 8 s, at once when the address was refused ([refused]: 403, 410). Offline, it waits for the network instead of using up the attempts. */
     private fun scheduleRetry(track: Track, refused: Boolean = false) {
         fallbackJob?.cancel()
@@ -413,6 +448,10 @@ class PlayerController(
             _state.update { it.copy(isLoading = false, isBuffering = false, isPlaying = false) }
             showToast("Connexion instable · Réessaie dans un instant")
             return
+        }
+        if (refused) {
+            streamCache.clear()
+            ZsoundAudioExtractor.onRefused()
         }
         val waitMs = if (refused && retryAttempt == 0) 0L else 1_000L shl retryAttempt
         retryAttempt++
@@ -564,13 +603,13 @@ class PlayerController(
         }
     }
 
-    /** Debug builds, or `adb shell setprop log.tag.ZsTTFA DEBUG` on a release build. */
+    /** Time to first audio: `adb logcat -s ZsTTFA ZsPlayer ZsExtractor`. */
     private fun logFirstAudio(posSec: Double) {
         if (ttfaAskedMs == 0L || posSec <= ttfaFromSec) return
         val playedMs = ((posSec - ttfaFromSec) * 1000 / library.prefs.value.playbackSpeed.coerceAtLeast(0.5)).toLong()
         val ms = SystemClock.elapsedRealtime() - ttfaAskedMs - playedMs
         ttfaAskedMs = 0L
-        if (BuildConfig.DEBUG || Log.isLoggable("ZsTTFA", Log.DEBUG)) Log.d("ZsTTFA", "TTFA $ms ms ($ttfaKind)")
+        Log.i("ZsTTFA", "TTFA $ms ms ($ttfaKind)")
     }
 
     fun playList(tracks: List<Track>, startAt: Int = 0, source: PlaySource? = null, overrideShuffle: Boolean? = null) {
@@ -638,8 +677,7 @@ class PlayerController(
                 limit = 30
             )
             if (_state.value.current?.id == seed.id && mix.isNotEmpty()) {
-                val existing = _state.value.queue.map { it.id }.toSet()
-                val added = mix.filterNot { existing.contains(it.id) }
+                val added = AudioVersionFilter.newSongs(mix, _state.value.queue)
                 if (added.isNotEmpty()) {
                     _state.update { it.copy(queue = it.queue + added) }
                     triggerProactivePreload()
@@ -941,14 +979,12 @@ class PlayerController(
             }
             library.prefs.value.autoplay && !library.prefs.value.offlineMode && s.repeatMode == RepeatMode.OFF && cur != null -> {
                 scope.launch {
-                    val lib = library.library.value
-                    val added = YouTubeClient.buildMix(cur, lib.recommendationState, lib.likes, lib.playLog, lib.dislikedTrackIds.toSet(), 25)
-                    val existing = _state.value.queue.map { it.id }.toSet()
-                    val fresh = added.filterNot { existing.contains(it.id) }
-                    if (fresh.isNotEmpty()) {
-                        val nextIdx = _state.value.queue.size
-                        _state.update { it.copy(queue = it.queue + fresh) }
-                        playAt(nextIdx, direction = 1)
+                    mixJob?.join()
+                    if (nextIndex() == null) topUpRadio(cur).join()
+                    val now = _state.value
+                    if (now.current?.id != cur.id) return@launch
+                    if (now.index + 1 in now.queue.indices) {
+                        playAt(now.index + 1, direction = 1)
                     } else {
                         _state.update { it.copy(isPlaying = false, isBuffering = false) }
                         activePlayer.playWhenReady = false
@@ -961,6 +997,26 @@ class PlayerController(
                 seekTo(0.0)
             }
         }
+    }
+
+    /** Adds the radio of [cur], the last track of the queue, behind it. */
+    private fun topUpRadio(cur: Track): Job {
+        radioJob?.takeIf { it.isActive && radioSeedId == cur.id }?.let { return it }
+        radioJob?.cancel()
+        radioSeedId = cur.id
+        return scope.launch {
+            val lib = library.library.value
+            val mix = runCatching {
+                YouTubeClient.buildMix(cur, lib.recommendationState, lib.likes, lib.playLog, lib.dislikedTrackIds.toSet(), 25)
+            }.getOrDefault(emptyList())
+            ensureActive()
+            // Another playlist may have been started meanwhile.
+            if (_state.value.queue.lastOrNull()?.id != cur.id) return@launch
+            val fresh = AudioVersionFilter.newSongs(mix, _state.value.queue)
+            if (fresh.isEmpty()) return@launch
+            _state.update { it.copy(queue = it.queue + fresh) }
+            triggerProactivePreload()
+        }.also { radioJob = it }
     }
 
     fun previous() {
@@ -991,11 +1047,12 @@ class PlayerController(
             val (manual, rest) = _state.value.upcomingSplit()
             _state.update { it.copy(shuffle = true, queue = q.take(idx + 1) + manual + rest.shuffled()) }
         } else {
-            val orig = originalOrder ?: q
+            val (order, newIdx) = originalOrder?.let { _state.value.unshuffled(it) } ?: (q to idx)
             originalOrder = null
-            val newIdx = orig.indexOfFirst { it.id == cur.id }.coerceAtLeast(0)
-            _state.update { it.copy(shuffle = false, queue = orig, index = newIdx) }
+            _state.update { it.copy(shuffle = false, queue = order, index = newIdx) }
         }
+        if (!isCrossfading) cancelCrossfade()
+        triggerProactivePreload()
         showToast(if (next) "Lecture aléatoire activée" else "Lecture aléatoire désactivée")
     }
 
@@ -1006,36 +1063,28 @@ class PlayerController(
         showToast(next.toastFR)
     }
 
-    fun playNext(track: Track) {
-        val s = _state.value
-        if (s.current == null) {
-            playList(listOf(track), source = PlaySource(track.title, app.zsound.android.model.CollectionKind.SHELF))
-            return
-        }
-        val mutable = s.queue.toMutableList()
-        mutable.add((s.index + 1).coerceAtMost(mutable.size), track)
-        _state.update { it.copy(queue = mutable, manualIds = it.manualIds + track.id) }
-        if (!isCrossfading) cancelCrossfade()
-        triggerProactivePreload()
-        showToast("Sera lu ensuite")
-    }
+    fun playNext(track: Track) = enqueue(track, first = true, toast = "Sera lu ensuite")
 
-    fun addToQueue(track: Track) {
+    fun addToQueue(track: Track) = enqueue(track, first = false, toast = "Ajouté à la file d'attente")
+
+    /** Only adds: what plays (or is paused) never changes. With nothing loaded, the track waits in the player, paused. */
+    private fun enqueue(added: Track, first: Boolean, toast: String) {
+        val track = officialized(added)
         val s = _state.value
         if (s.current == null) {
-            playList(listOf(track), source = PlaySource(track.title, app.zsound.android.model.CollectionKind.SHELF))
+            originalOrder = null
+            _state.update { it.copy(queue = listOf(track), source = PlaySource(track.title, app.zsound.android.model.CollectionKind.SHELF)) }
+            playAt(0, autoplay = false)
+            showToast(toast)
             return
         }
-        // After the other tracks added by hand, before the rest of the playlist.
-        val insertAt = (s.index + 1 + s.upcomingSplit().first.size).coerceAtMost(s.queue.size)
-        val mutable = s.queue.toMutableList()
-        mutable.add(insertAt, track)
-        _state.update { it.copy(queue = mutable, manualIds = it.manualIds + track.id) }
-        if (insertAt == s.index + 1) {
+        val queue = s.enqueued(track, first)
+        _state.update { it.copy(queue = queue, manualIds = prunedManualIds(queue, s.index, it.manualIds + track.id)) }
+        if (queue[s.index + 1].id != s.queue.getOrNull(s.index + 1)?.id) {
             if (!isCrossfading) cancelCrossfade()
             triggerProactivePreload()
         }
-        showToast("Ajouté à la file d'attente")
+        showToast(toast)
     }
 
     /** Drag & drop inside one section of the queue sheet (added by hand, or "À suivre"). */
@@ -1063,6 +1112,7 @@ class PlayerController(
                 manualIds = if (manual) it.manualIds - removed.id else it.manualIds
             )
         }
+        originalOrder = originalOrder?.filterNot { it.id == removed.id } // does not come back when shuffle is turned off
         if (offset == 0 && (manual || m.isEmpty()) && !isCrossfading) cancelCrossfade()
         triggerProactivePreload()
     }
@@ -1072,6 +1122,9 @@ class PlayerController(
         val s = _state.value
         if (s.index + 1 >= s.queue.size) return
         if (!isCrossfading) cancelCrossfade()
+        radioJob?.cancel()
+        radioSeedId = s.current?.id // stays empty until this track ends
+        originalOrder = null
         _state.update { it.copy(queue = s.queue.take(s.index + 1), manualIds = emptySet()) }
         showToast("File d'attente vidée")
     }
@@ -1351,6 +1404,13 @@ class PlayerController(
         val s = _state.value
         val q = s.queue
         nextIndex()?.takeIf { !standbyMatches(it) }?.let(::prepareStandby)
+        val cur = s.current
+        val prefs = library.prefs.value
+        if (cur != null && nextIndex() == null && s.repeatMode == RepeatMode.OFF && prefs.autoplay && !prefs.offlineMode &&
+            radioSeedId != cur.id && mixJob?.isActive != true && isOnline()
+        ) {
+            topUpRadio(cur) // last track: what follows is ready before it ends
+        }
         // Lookups and downloads started for an older queue or track are obsolete.
         preloadJob?.cancel()
         AudioDiskCache.cancelPrefetchesExcept(
@@ -1605,9 +1665,9 @@ class PlayerController(
         )
         _state.update {
             it.copy(
-                queue = saved.queue,
+                queue = saved.queue.map(::officialized),
                 index = saved.index,
-                current = cur,
+                current = officialized(cur),
                 source = saved.source
             )
         }

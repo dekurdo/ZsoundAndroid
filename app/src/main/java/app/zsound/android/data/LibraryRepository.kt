@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.zsound.android.model.AppThemeMode
 import app.zsound.android.model.AudioQuality
+import app.zsound.android.model.AudioVersionFilter
 import app.zsound.android.model.CollectionItem
 import app.zsound.android.model.LocalPlaylist
 import app.zsound.android.model.PlayRecord
@@ -206,6 +207,23 @@ class LibraryRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Gives saved tracks the official title, artists, square cover and length known by [ZsOfficialAudio], then merges
+     * the ones that turn out to be the same song. A downloaded file keeps its own length ([keepsLength]).
+     */
+    fun applyOfficialMetadata(keepsLength: (String) -> Boolean) {
+        fun refresh(tracks: List<Track>): List<Track> = AudioVersionFilter.newSongs(
+            tracks.map { t -> ZsOfficialAudio.display(t).let { if (keepsLength(t.id)) it.copy(seconds = t.seconds) else it } }
+        )
+        fun refreshed(lib: LibraryPayload): LibraryPayload = lib.copy(
+            likes = refresh(lib.likes),
+            recents = refresh(lib.recents),
+            playlists = lib.playlists.map { it.copy(tracks = refresh(it.tracks)) }
+        )
+        val cur = _library.value
+        if (refreshed(cur) != cur) mutateLibrary { refreshed(it) }
+    }
+
     fun isLiked(trackId: String): Boolean = _library.value.likes.any { it.id == trackId }
 
     fun toggleLike(track: Track): Boolean {
@@ -315,7 +333,7 @@ class LibraryRepository(private val context: Context) {
 
     fun importPlaylist(title: String, tracks: List<Track>): LocalPlaylist {
         val clean = title.trim().ifEmpty { "Playlist importée" }
-        val unique = tracks.distinctBy { it.id }
+        val unique = AudioVersionFilter.newSongs(tracks)
         val pl = LocalPlaylist(
             id = "zs-${UUID.randomUUID().toString().take(8)}",
             title = clean,
@@ -346,7 +364,7 @@ class LibraryRepository(private val context: Context) {
         var added = false
         mutateLibrary { cur ->
             val next = cur.playlists.map { pl ->
-                if (pl.id == playlistId && pl.tracks.none { it.id == track.id }) {
+                if (pl.id == playlistId && pl.tracks.none { AudioVersionFilter.isSameSong(it, track) }) {
                     added = true
                     pl.copy(tracks = pl.tracks + track)
                 } else pl

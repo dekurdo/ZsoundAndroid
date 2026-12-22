@@ -29,6 +29,8 @@ import app.zsound.android.data.RecommendationEngine
 import app.zsound.android.data.ReleaseRadarRepository
 import app.zsound.android.data.UserPrefs
 import app.zsound.android.data.YouTubeClient
+import app.zsound.android.data.ZsOfficialAudio
+import app.zsound.android.model.AudioVersionFilter
 import app.zsound.android.model.AppThemeMode
 import app.zsound.android.model.ArtistParser
 import app.zsound.android.model.AudioQuality
@@ -53,6 +55,7 @@ import app.zsound.android.player.PlayerUiState
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -257,6 +260,27 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
     private var lastLoadedLyricsTrackId: String? = null
     private var lastLoadedRecsArtistKey: String? = null
 
+    /** Saved clips get their official title, cover and length, a few dozen per launch so nothing else slows down. */
+    private suspend fun refreshSavedMetadata() {
+        delay(8_000)
+        repo.applyOfficialMetadata(offline::isDownloaded)
+        if (repo.prefs.value.offlineMode) return
+        val lib = repo.library.value
+        val clips = (lib.likes + lib.playlists.flatMap { it.tracks } + lib.recents + offline.entries.value.map { it.track })
+            .distinctBy { it.id }
+            .filter { AudioVersionFilter.isExplicitClip(it) && ZsOfficialAudio.ref(it.id) == null }
+            .shuffled() // a clip without official song must not hold back the others at every launch
+            .take(40)
+        for (clip in clips) {
+            runCatching { YouTubeClient.officialVersion(clip) }.getOrNull()?.let { song ->
+                ZsOfficialAudio.remember(clip.id, song.id, if (song.id == clip.id) 0.0 else song.seconds.toDouble(), song)
+            }
+            delay(300)
+        }
+        repo.applyOfficialMetadata(offline::isDownloaded)
+        offline.applyOfficialMetadata()
+    }
+
     init {
         val manifest = offline.loadSavedManifestTracks()
         val existingOfflineIds = offline.entries.value.mapTo(HashSet()) { it.track.id }
@@ -271,6 +295,7 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { loadMoodsIfNeeded() }
         viewModelScope.launch { checkForUpdates() }
         viewModelScope.launch { refreshReleaseRadar(force = false) }
+        viewModelScope.launch(Dispatchers.IO) { refreshSavedMetadata() }
         viewModelScope.launch {
             player.state.collect { st ->
                 val cur = st.current

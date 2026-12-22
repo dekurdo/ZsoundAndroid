@@ -37,7 +37,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="0.0.10.3"
+            VER="0.0.10.4"
           fi
           # Run numbers restarted at 1 with the repository move: stay above the published version codes.
           CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
@@ -88,9 +88,10 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Vrais titres, artistes et pochettes carrées officielles à la place de ceux des clips dans le lecteur
-            - Versions slowed, sped up, nightcore et karaoké retirées de la recherche, sauf si tu les demandes
-            - Un son plus long que la durée officielle s'arrête à la vraie fin, et le compteur arrive à 0:00
-            - Reprise immédiate, au même endroit, quand une adresse audio a expiré
+            - Lecture réparée : les adresses audio refusées par YouTube ne sont plus utilisées, et le son part bien plus vite
+            - Vraies durées, titres et pochettes des sons officiels à la place de ceux des clips, y compris dans tes likes et playlists
+            - Glisser un titre vers la droite l'ajoute à la file d'attente sans jamais le lancer
+            - File d'attente : un titre déjà prévu est déplacé au lieu d'être doublé, et tes ajouts restent en premier même en aléatoire
+            - La suite se prépare avant la fin du dernier titre
           files: Zsound-android.apk
           make_latest: true

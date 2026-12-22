@@ -8,6 +8,7 @@ import app.zsound.android.model.ResolvedStream
 import app.zsound.android.model.Track
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -27,6 +28,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -45,7 +47,8 @@ object ZsOfficialAudio {
     private var prefs: SharedPreferences? = null
 
     fun init(context: Context) {
-        prefs = context.getSharedPreferences("zs_official_audio", Context.MODE_PRIVATE)
+        context.deleteSharedPreferences("zs_official_audio") // looser matching: some entries were another song
+        prefs = context.getSharedPreferences("zs_official_audio_v2", Context.MODE_PRIVATE)
     }
 
     internal fun encode(ref: Ref): String = json.encodeToString(ref)
@@ -67,7 +70,7 @@ object ZsOfficialAudio {
     fun display(track: Track): Track {
         val r = ref(track.id) ?: return track
         val song = r.track?.takeIf { it.title != "Inconnu" && it.artist != "Inconnu" } ?: return track
-        if (r.id == track.id && AudioVersionFilter.isOfficialSquareThumb(track.thumbnail)) return track
+        if (r.id == track.id && track.seconds > 0 && AudioVersionFilter.isOfficialSquareThumb(track.thumbnail)) return track
         return track.copy(
             title = song.title,
             artist = song.artist,
@@ -75,7 +78,7 @@ object ZsOfficialAudio {
             artists = song.artists,
             album = song.album.ifEmpty { track.album },
             albumId = song.albumId ?: track.albumId,
-            seconds = if (track.seconds > 0) track.seconds else song.seconds,
+            seconds = if (song.seconds > 0) song.seconds else track.seconds,
             thumbnail = if (AudioVersionFilter.isOfficialSquareThumb(song.thumbnail)) song.thumbnail else track.thumbnail,
             isMusicVideo = r.id != track.id
         )
@@ -102,11 +105,9 @@ object ZsOfficialAudio {
  * with zero transcoding, bounded TTL cache, and in-flight request coalescing on Dispatchers.IO.
  */
 object ZsoundAudioExtractor {
-    const val IOS_MUSIC_UA = "com.google.ios.youtubemusic/8.10.52 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     const val PRODUCER_UA = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     const val ANDROID_VR_UA = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
     const val IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-    const val ANDROID_MUSIC_UA = "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14) gzip"
 
     private data class ClientProfile(
         val id: String,
@@ -119,37 +120,11 @@ object ZsoundAudioExtractor {
         val sendVisitor: Boolean = false
     )
 
+    /**
+     * IOS_PRODUCER comes first: its addresses really play. The two others answer "OK", but their audio is often
+     * refused (403) once opened, so they are only used after [opens] has checked them.
+     */
     private val clientProfiles = listOf(
-        ClientProfile(
-            id = "28",
-            name = "ANDROID_VR",
-            version = "1.65.10",
-            userAgent = ANDROID_VR_UA,
-            host = "https://www.youtube.com",
-            origin = "https://www.youtube.com",
-            extra = mapOf(
-                "deviceMake" to "Oculus",
-                "deviceModel" to "Quest 3",
-                "osName" to "Android",
-                "osVersion" to "12L",
-                "androidSdkVersion" to 32
-            ),
-            sendVisitor = true
-        ),
-        ClientProfile(
-            id = "26",
-            name = "IOS_MUSIC",
-            version = "8.10.52",
-            userAgent = IOS_MUSIC_UA,
-            host = "https://music.youtube.com",
-            origin = "https://music.youtube.com",
-            extra = mapOf(
-                "deviceMake" to "Apple",
-                "deviceModel" to "iPhone16,2",
-                "osName" to "iOS",
-                "osVersion" to "18.3.2"
-            )
-        ),
         ClientProfile(
             id = "92",
             name = "IOS_PRODUCER",
@@ -179,17 +154,20 @@ object ZsoundAudioExtractor {
             )
         ),
         ClientProfile(
-            id = "21",
-            name = "ANDROID_MUSIC",
-            version = "7.27.52",
-            userAgent = ANDROID_MUSIC_UA,
-            host = "https://music.youtube.com",
-            origin = "https://music.youtube.com",
+            id = "28",
+            name = "ANDROID_VR",
+            version = "1.65.10",
+            userAgent = ANDROID_VR_UA,
+            host = "https://www.youtube.com",
+            origin = "https://www.youtube.com",
             extra = mapOf(
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest 3",
                 "osName" to "Android",
-                "osVersion" to "14",
-                "androidSdkVersion" to 34
-            )
+                "osVersion" to "12L",
+                "androidSdkVersion" to 32
+            ),
+            sendVisitor = true
         )
     )
 
@@ -212,6 +190,9 @@ object ZsoundAudioExtractor {
 
     @Volatile
     private var visitorData: String? = null
+
+    @Volatile
+    private var verifyUntilMs = 0L
 
     @kotlinx.serialization.Serializable
     private data class DiskFormat(
@@ -236,7 +217,7 @@ object ZsoundAudioExtractor {
     )
 
     fun initDiskCache(cacheDir: java.io.File) {
-        val file = java.io.File(cacheDir, "zs_stream_urls.json")
+        val file = java.io.File(cacheDir, "zs_stream_urls_v2.json") // v1 kept refused addresses
         diskCacheFile = file
         runCatching {
             if (!file.exists()) return
@@ -300,6 +281,16 @@ object ZsoundAudioExtractor {
         runCatching { diskCacheFile?.delete() }
     }
 
+    /**
+     * A player was refused an address (403, 410): the others come from the same network or client, so all are dropped
+     * and every client is checked for real during the next half hour.
+     */
+    fun onRefused() {
+        verifyUntilMs = System.currentTimeMillis() + 30 * 60_000L
+        streamCache.clear()
+        saveDiskCacheAsync()
+    }
+
     fun evict(videoId: String) {
         streamCache.remove(videoId)
         streamCache.remove(ZsOfficialAudio.idFor(videoId))
@@ -307,14 +298,14 @@ object ZsoundAudioExtractor {
 
     /**
      * Audio of [track]: its official song when YouTube Music has one. [urgent] (the user is waiting) gives a slow
-     * lookup 0.8 s after the track's own stream is ready, then plays that one; the answer is kept for next time.
+     * lookup 0.8 s (2 s for a clip) after the track's own stream is ready, then plays that one; the answer is kept.
      */
     suspend fun resolve(track: Track, bypassCache: Boolean = false, urgent: Boolean = false): ResolvedStream {
         ZsOfficialAudio.ref(track.id)?.let { return resolve(it.id, bypassCache) }
         // Outside the caller's scope on purpose: a clip's own stream must never hold back its official song.
         val own = refreshScope.async { resolve(track.id, bypassCache) }
         val lookup = officialLookup(track, own)
-        val official = if (urgent) firstAnswer(lookup, own, graceMs = 800L) else lookup.await()
+        val official = if (urgent) firstAnswer(lookup, own, graceMs = if (AudioVersionFilter.isExplicitClip(track)) 2_000L else 800L) else lookup.await()
         return official ?: own.await()
     }
 
@@ -334,12 +325,11 @@ object ZsoundAudioExtractor {
 
     /** Official song's stream, or null when the track's own audio is the right one (or nothing better exists). */
     private suspend fun findOfficial(track: Track, own: Deferred<ResolvedStream>): ResolvedStream? {
-        var song = YouTubeClient.officialSong(track.id)
+        var song = YouTubeClient.officialVersion(track)
         if (song?.id == track.id) {
             ZsOfficialAudio.remember(track.id, track.id, 0.0, song)
             return null
         }
-        if (song == null && AudioVersionFilter.isExplicitClip(track)) song = YouTubeClient.findStudioVersion(track)
         if (song == null) {
             // No pairing known and longer than the song itself: look for the official audio of the same length.
             val ownSeconds = runCatching { own.await() }.getOrNull()?.durationSeconds
@@ -417,17 +407,29 @@ object ZsoundAudioExtractor {
     }
 
     private fun fetchBestNativeStream(videoId: String): ResolvedStream {
-        var best: ResolvedStream? = null
-        for (profile in clientProfiles) {
-            val json = runCatching { postPlayer(profile, videoId) }.getOrNull() ?: continue
-            val parsed = parseStream(json, profile.userAgent) ?: continue
-            val merged = mergeResolvedStreams(best, parsed)
-            best = merged
-            if (merged.formats.any { !it.isHLS && (it.isLossless || it.kbps >= 192) }) {
-                return merged
+        var retryable = false
+        clientProfiles.forEachIndexed { i, profile ->
+            val json = runCatching { postPlayer(profile, videoId) }.onFailure { retryable = true }.getOrNull()
+            val stream = json?.let { parseStream(it, profile.userAgent) } ?: return@forEachIndexed
+            if ((i > 0 || System.currentTimeMillis() < verifyUntilMs) && !opens(stream, profile.name)) {
+                retryable = true
+                return@forEachIndexed
             }
+            Log.i("ZsExtractor", "Source ${profile.name}, ${stream.formats.size} formats")
+            return stream
         }
-        return best ?: throw IllegalStateException("Flux audio temporairement indisponible")
+        // An IOException is retried by the player, the other one is final (removed or blocked video).
+        if (retryable) throw IOException("Flux audio temporairement indisponible")
+        throw IllegalStateException("Titre indisponible pour le moment")
+    }
+
+    /** Opens the audio like the player does: a request for two bytes is accepted even when playback is refused. */
+    private fun opens(stream: ResolvedStream, client: String): Boolean {
+        val format = stream.formats.firstOrNull { !it.isHLS } ?: return true
+        val req = Request.Builder().url(format.url).header("User-Agent", format.userAgent).header("Range", "bytes=0-").build()
+        val code = runCatching { httpClient.newCall(req).execute().use { it.code } }.getOrDefault(0)
+        if (code >= 400) Log.w("ZsExtractor", "Source $client refused: HTTP $code")
+        return code < 400
     }
 
     private fun postPlayer(profile: ClientProfile, videoId: String): JSONObject? {
@@ -466,33 +468,6 @@ object ZsoundAudioExtractor {
             val text = res.body?.string() ?: return null
             return JSONObject(text)
         }
-    }
-
-    fun mergeResolvedStreams(base: ResolvedStream?, extra: ResolvedStream): ResolvedStream {
-        if (base == null) return extra
-        val byItag = LinkedHashMap<Int, AudioFormat>()
-        for (f in base.formats + extra.formats) {
-            val cur = byItag[f.itag]
-            if (cur == null
-                || (f.isLossless && !cur.isLossless)
-                || f.kbps > cur.kbps
-                || (f.kbps == cur.kbps && f.sampleRate > cur.sampleRate)
-            ) {
-                byItag[f.itag] = f
-            }
-        }
-        val sorted = byItag.values.sortedWith(
-            compareByDescending<AudioFormat> { it.isLossless }
-                .thenBy { it.isHLS }
-                .thenByDescending { it.kbps }
-                .thenByDescending { it.sampleRate }
-        )
-        return ResolvedStream(
-            formats = sorted,
-            loudnessDb = base.loudnessDb ?: extra.loudnessDb,
-            expiresAtMs = minOf(base.expiresAtMs, extra.expiresAtMs),
-            durationSeconds = base.durationSeconds ?: extra.durationSeconds
-        )
     }
 
     private fun parseStream(json: JSONObject, ua: String): ResolvedStream? {

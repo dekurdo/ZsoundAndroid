@@ -53,7 +53,16 @@ object YouTubeClient {
     val okHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
+        // Without a Range header YouTube slows an audio file down to its playback speed (6 s before the first byte).
+        .addInterceptor { chain ->
+            val req = chain.request()
+            chain.proceed(
+                if (needsRangeHeader(req.url.host, req.header("Range"))) req.newBuilder().header("Range", "bytes=0-").build() else req
+            )
+        }
         .build()
+
+    internal fun needsRangeHeader(host: String, range: String?): Boolean = range == null && host.endsWith(".googlevideo.com")
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     @Volatile
@@ -403,23 +412,21 @@ object YouTubeClient {
         val primaryArtist = ArtistParser.splitArtistNames(track.artist).firstOrNull() ?: track.artist
         val q = listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" ")
         val candidates = if (q.isNotBlank()) runCatching { search(q) }.getOrDefault(emptyList()) else emptyList()
-        val targetBase = AudioVersionFilter.normalizedBaseKey(cleanTitle, primaryArtist)
-        val tags = AudioVersionFilter.versionTags(track.title)
-        val sameRecording = { cand: Track ->
-            AudioVersionFilter.versionTags(cand.title) == tags &&
+        if (candidates.isEmpty()) return null // often a network failure: not an answer to remember
+        val best = candidates.firstOrNull { cand ->
+            AudioVersionFilter.isStudioVersionOf(cand, track) &&
                 (!matchingLength || kotlin.math.abs(cand.seconds - track.seconds) <= ZsTrackDuration.OFFICIAL_LENGTH_TOLERANCE)
-        }
-        val best = candidates.filter(sameRecording).firstOrNull { cand ->
-            cand.id != track.id && !AudioVersionFilter.isExplicitClip(cand) &&
-                AudioVersionFilter.normalizedBaseKey(cand.title, cand.artist) == targetBase
-        } ?: candidates.filter(sameRecording).firstOrNull { cand ->
-            cand.id != track.id && !AudioVersionFilter.isExplicitClip(cand) &&
-                AudioVersionFilter.cleanTitle(cand.title).contains(cleanTitle, ignoreCase = true)
         }
         if (studioUpgradeCache.size > 160) studioUpgradeCache.clear()
         studioUpgradeCache[track.id] = CachedEntry(best, now + 30 * 60_000L)
         return best
     }
+
+    /**
+     * Official audio of [track], or null when the catalog has none. YouTube Music no longer pairs a clip with its
+     * song for signed-out clients, so a clip is looked up in the "Titres" catalog first.
+     */
+    suspend fun officialVersion(track: Track): Track? = findStudioVersion(track) ?: officialSong(track.id)
 
     private suspend fun searchTopicArtTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
         val client = JSONObject().apply {
@@ -840,7 +847,8 @@ object YouTubeClient {
         val extra = likedTracks.firstOrNull { it.id != seed.id }
         val seeds = listOfNotNull(seed, extra)
         val pool = seeds.map { s ->
-            async { runCatching { radio(s.id) }.getOrDefault(emptyList()) }
+            // The radio of a clip only holds clips, the one of a song only songs.
+            async { runCatching { radio(ZsOfficialAudio.idFor(s.id)) }.getOrDefault(emptyList()) }
         }.awaitAll().flatten()
         AudioVersionFilter.deduplicateTracks(
             RecommendationEngine.buildSmartMix(
@@ -1194,6 +1202,9 @@ object YouTubeClient {
         }
         val json = runCatching { postMusic("next", body) }.getOrNull() ?: return null
         val official = officialSongRow(json, videoId)?.let(::parsePanelItem)
+            // A clip saved without its type is recognised here.
+            ?: panelItems(json).flatMap(::panelRows).firstOrNull { it.optString("videoId") == videoId }
+                ?.let(::parsePanelItem)?.let { findStudioVersion(it) }
         if (officialSongCache.size > 400) officialSongCache.clear()
         officialSongCache[videoId] = CachedEntry(official, now + if (official == null) 600_000L else 6 * 3_600_000L)
         return official

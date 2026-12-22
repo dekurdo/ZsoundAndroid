@@ -1260,6 +1260,7 @@ private fun LazyListScope.queueRows(
             label = "queueShift"
         )
         val currentIndex by rememberUpdatedState(i)
+        val haptic = LocalHapticFeedback.current
         val dismissState = rememberSwipeToDismissBoxState(
             confirmValueChange = { value ->
                 if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -1279,6 +1280,8 @@ private fun LazyListScope.queueRows(
                 .graphicsLayer {
                     translationY = if (isDragged) d!!.dy else animatedShift
                     shadowElevation = if (isDragged) 12f else 0f
+                    scaleX = if (isDragged) 1.03f else 1f
+                    scaleY = scaleX
                 },
             backgroundContent = {
                 Box(
@@ -1315,7 +1318,10 @@ private fun LazyListScope.queueRows(
                         .padding(10.dp)
                         .pointerInput(isManual, i) {
                             detectDragGestures(
-                                onDragStart = { drag.value = QueueDrag(isManual, i, 0f) },
+                                onDragStart = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    drag.value = QueueDrag(isManual, i, 0f)
+                                },
                                 onDragEnd = {
                                     val cur = drag.value
                                     drag.value = null

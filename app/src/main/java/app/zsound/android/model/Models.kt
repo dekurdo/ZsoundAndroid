@@ -335,11 +335,55 @@ object AudioVersionFilter {
             .replace("  ", " ")
             .trim { it.isWhitespace() || it == '-' || it == '|' }
 
+    private val featRegex =
+        Regex("\\s*[(\\[]\\s*(?:feat|ft|featuring|avec|with)\\b[^)\\]]*[)\\]]|\\s+(?:feat|ft|featuring)\\b.*$", RegexOption.IGNORE_CASE)
+    private val dashRegex = Regex("\\s[-\u2013\u2014|]\\s")
+    private val nonWordRegex = Regex("[^\\p{L}\\p{N}]+")
+
+    private fun words(raw: String): String = foldAscii(raw).replace(nonWordRegex, " ").trim()
+
+    /** "Artiste - Titre (Clip officiel) (feat. X)" and "Titre" give the same key. */
+    private fun titleKey(title: String, artists: List<String>): String {
+        val key = words(featRegex.replace(cleanTitle(title), ""))
+        if (dashRegex.containsMatchIn(title)) {
+            artists.map(::words).firstOrNull { it.isNotEmpty() && key.startsWith("$it ") }?.let { return key.removePrefix("$it ") }
+        }
+        return key.ifEmpty { title.trim() }
+    }
+
     fun normalizedBaseKey(title: String, artist: String): String {
-        val cleanT = foldAscii(cleanTitle(title)).replace(Regex("[^a-z0-9]+"), " ").trim()
         val firstArtist = ArtistParser.splitArtistNames(artist).firstOrNull() ?: artist
-        val cleanA = foldAscii(firstArtist).replace(Regex("[^a-z0-9]+"), " ").trim()
-        return "$cleanT|$cleanA"
+        return "${titleKey(title, listOf(firstArtist))}|${words(firstArtist)}"
+    }
+
+    /** [candidate] is the studio version of [track]: same title, same version (live, remix...) and an artist in common. */
+    fun isStudioVersionOf(candidate: Track, track: Track): Boolean {
+        if (candidate.id == track.id || isExplicitClip(candidate) || versionTags(candidate.title) != versionTags(track.title)) return false
+        val artists = ArtistParser.splitArtistNames(track.artist)
+        val candidateArtists = ArtistParser.splitArtistNames(candidate.artist)
+        if (artists.map(::words).intersect(candidateArtists.map(::words).toSet()).none { it.isNotEmpty() }) return false
+        return titleKey(candidate.title, candidateArtists) == titleKey(track.title, artists)
+    }
+
+    private fun closeLengths(a: Int, b: Int): Boolean = a == 0 || b == 0 || abs(a - b) <= 3
+
+    /** Same id, or same title, first artist and length (3 s of tolerance). */
+    fun isSameSong(a: Track, b: Track): Boolean = a.id == b.id ||
+        (closeLengths(a.seconds, b.seconds) && normalizedBaseKey(a.title, a.artist) == normalizedBaseKey(b.title, b.artist))
+
+    /** Tracks of [candidates] found neither in [existing] nor earlier in the list, in the same order. */
+    fun newSongs(candidates: List<Track>, existing: List<Track> = emptyList()): List<Track> {
+        val ids = HashSet<String>()
+        val lengths = HashMap<String, MutableList<Int>>()
+        fun isNew(t: Track): Boolean {
+            val known = lengths.getOrPut(normalizedBaseKey(t.title, t.artist)) { mutableListOf() }
+            val fresh = t.id !in ids && known.none { closeLengths(it, t.seconds) }
+            ids.add(t.id)
+            known.add(t.seconds)
+            return fresh
+        }
+        existing.forEach { isNew(it) }
+        return candidates.filter { isNew(it) }
     }
 
     fun isExplicitClip(track: Track): Boolean =

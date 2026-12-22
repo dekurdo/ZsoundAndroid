@@ -1,5 +1,6 @@
 package app.zsound.android.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -432,10 +433,11 @@ val LocalSwipeToQueue = staticCompositionLocalOf<((Track) -> Unit)?> { null }
 /**
  * Swipe-right-to-queue: the row follows the finger over a Zsound blue strip with the queue icon; released past
  * the threshold, the track joins the queue with a light haptic (the player shows the toast). Only horizontal drags
- * are taken, so vertical scrolling of the list stays free.
+ * are taken, so vertical scrolling of the list stays free. [onSwiping] is called during the drag and at its end: the
+ * row ignores taps for a short while, so a swipe can never start the track.
  */
 @Composable
-private fun Modifier.swipeToQueue(track: Track, palette: ZSPalette): Modifier {
+private fun Modifier.swipeToQueue(track: Track, palette: ZSPalette, onSwiping: () -> Unit): Modifier {
     val onQueue = LocalSwipeToQueue.current ?: return this
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -460,8 +462,12 @@ private fun Modifier.swipeToQueue(track: Track, palette: ZSPalette): Modifier {
         .pointerInput(Unit) {
             var raw = 0f
             detectHorizontalDragGestures(
-                onDragStart = { raw = 0f },
+                onDragStart = {
+                    raw = 0f
+                    onSwiping()
+                },
                 onDragEnd = {
+                    onSwiping()
                     val fire = offset.value >= threshold
                     scope.launch { offset.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMedium)) }
                     if (fire) {
@@ -469,8 +475,12 @@ private fun Modifier.swipeToQueue(track: Track, palette: ZSPalette): Modifier {
                         onQueue(currentTrack)
                     }
                 },
-                onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                onDragCancel = {
+                    onSwiping()
+                    scope.launch { offset.animateTo(0f) }
+                },
                 onHorizontalDrag = { change, amount ->
+                    onSwiping()
                     raw = (raw + amount).coerceAtLeast(0f)
                     if (raw > 0f) change.consume()
                     // Rubber band past the threshold.
@@ -498,13 +508,15 @@ fun TrackRow(
 ) {
     val haptic = LocalHapticFeedback.current
     val isOffline = offlineUi.downloadedIds.contains(track.id)
+    val lastSwipeMs = remember { LongArray(1) }
     Row(
         modifier = modifier
-            .swipeToQueue(track, palette)
+            .swipeToQueue(track, palette) { lastSwipeMs[0] = SystemClock.uptimeMillis() }
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (isActive) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
             .clickable {
+                if (SystemClock.uptimeMillis() - lastSwipeMs[0] < 300) return@clickable
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onPlay()
             }

@@ -2,7 +2,6 @@ package app.zsound.android.data
 
 import android.content.Context
 import app.zsound.android.model.AudioQuality
-import app.zsound.android.model.AudioVersionFilter
 import app.zsound.android.model.LyricsResult
 import app.zsound.android.model.OfflineLibraryIndex
 import app.zsound.android.model.OfflineTrackEntry
@@ -218,8 +217,7 @@ class OfflineRepository(private val context: Context) {
         return try {
             // Same official song as playback: YouTube Music's Titre / Vidéo pairing first.
             val known = ZsOfficialAudio.ref(tid)
-            val song = if (known != null) null else YouTubeClient.officialSong(tid)
-                ?: if (AudioVersionFilter.isExplicitClip(track)) YouTubeClient.findStudioVersion(track) else null
+            val song = if (known != null) null else YouTubeClient.officialVersion(track)
             val streamTid = known?.id ?: song?.id ?: tid
             val resolved = YouTubeClient.resolveAudio(streamTid)
             if (song != null) {
@@ -290,15 +288,17 @@ class OfflineRepository(private val context: Context) {
 
             _activeProgress.update { it + (tid to 0.94f) }
 
+            // The file is the official song: so are its title, cover and length.
+            val shown = ZsOfficialAudio.display(track)
             val (coverPair, lyricsPair) = coroutineScope {
-                val c = async { downloadCover(track, safeId) }
-                val l = async { downloadLyrics(track, safeId) }
+                val c = async { downloadCover(shown, safeId) }
+                val l = async { downloadLyrics(shown, safeId) }
                 c.await() to l.await()
             }
 
-            val resolvedTrack = if (track.seconds > 0) track else {
+            val resolvedTrack = if (shown.seconds > 0) shown else {
                 val d = ((fmt.durationSeconds ?: resolved.durationSeconds) ?: 0.0).toInt()
-                track.copy(seconds = d)
+                shown.copy(seconds = d)
             }
 
             val entry = OfflineTrackEntry(
@@ -333,6 +333,26 @@ class OfflineRepository(private val context: Context) {
             _activeProgress.update { it - tid }
             partFile.delete()
         }
+    }
+
+    /** Official title, artists and cover on earlier downloads; the audio file and its length stay as they are. */
+    suspend fun applyOfficialMetadata() = withContext(Dispatchers.IO) {
+        for (entry in _entries.value) {
+            val old = entry.track
+            val shown = ZsOfficialAudio.display(old).copy(seconds = old.seconds)
+            if (shown == old) continue
+            val cover = if (shown.thumbnail != old.thumbnail) downloadCover(shown, safeFileId(old.id)) else null to 0L
+            if (cover.first == null && shown.thumbnail != old.thumbnail) continue // no network: next launch
+            _entries.update { list ->
+                list.map {
+                    if (it.track.id != old.id) it
+                    else if (cover.first == null) it.copy(track = shown)
+                    else it.copy(track = shown, coverFileName = cover.first, coverBytes = cover.second)
+                }
+            }
+            persistIndex(_entries.value)
+        }
+        _totalBytes.value = _entries.value.sumOf { it.totalBytes }
     }
 
     private fun downloadCover(track: Track, safeId: String): Pair<String?, Long> {
