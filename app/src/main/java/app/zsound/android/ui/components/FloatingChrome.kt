@@ -420,7 +420,7 @@ fun FloatingMiniPlayer(
             ) {
                 AsyncImage(
                     model = localCoverFile ?: sizedThumb(track.thumbnail, 160),
-                    contentDescription = track.title,
+                    contentDescription = track.displayTitle,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(42.dp)
@@ -430,7 +430,7 @@ fun FloatingMiniPlayer(
                 Spacer(modifier = Modifier.width(11.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = track.title,
+                        text = track.displayTitle,
                         color = palette.textPrimary,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,

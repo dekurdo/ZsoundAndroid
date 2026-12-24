@@ -267,6 +267,13 @@ data class Track(
     /** Every credited artist, featurings included, as Spotify shows them. */
     val artistLine: String
         get() = resolvedArtists.map { it.name }.ifEmpty { listOf(artist) }.joinToString(", ")
+
+    /**
+     * Clean display title without `(avec ...)`, `(feat. ...)`, `(Official Audio/Video)`, `- Topic`, etc.
+     * Keeps raw [title] intact internally for audio resolution and featuring extraction.
+     */
+    val displayTitle: String
+        get() = AudioVersionFilter.cleanTrackTitle(title)
 }
 
 object AudioVersionFilter {
@@ -286,9 +293,12 @@ object AudioVersionFilter {
         Regex("\\s*[(\\[]\\s*(?:audio|clip\\s+vid[eé]o|vid[eé]o(?:\\s+clip)?|hd|hq|4k)\\s*[)\\]]", RegexOption.IGNORE_CASE)
 
     private val versionRegex = Regex(
-        "\\b(?:slowed|reverb|sped\\s?up|speed\\s?up|nightcore|8d|bass\\s?boosted|karaoke|live|remix|acoustic|acoustique|instrumental|cover)\\b"
+        "\\b(?:slowed|reverb|sped\\s?up|speed\\s?up|nightcore|8d|bass\\s?boosted|karaoke|live|concert|remix|acoustic|acoustique|instrumental|cover|mashup|lyrics?|paroles)\\b"
     )
-    private val alteredTags = setOf("slowed", "reverb", "spedup", "speedup", "nightcore", "8d", "bassboosted", "karaoke")
+    private val alteredTags = setOf(
+        "slowed", "reverb", "spedup", "speedup", "nightcore", "8d", "bassboosted", "karaoke",
+        "live", "concert", "remix", "instrumental", "cover", "mashup", "lyric", "lyrics", "paroles"
+    )
 
     /** Markers of another version of a song (slowed, live, remix...): two tracks are the same recording only with the same ones. */
     fun versionTags(title: String): Set<String> =
@@ -334,6 +344,34 @@ object AudioVersionFilter {
         bracketTagRegex.replace(stripRegex.replace(title, ""), "")
             .replace("  ", " ")
             .trim { it.isWhitespace() || it == '-' || it == '|' }
+
+    private val bracketFeatRegex = Regex(
+        "\\s*[(\\[]\\s*(?:avec|with|featuring|feat\\.?|ft\\.?)\\s+[^)\\]]*[)\\]]",
+        RegexOption.IGNORE_CASE
+    )
+    private val trailingFeatRegex = Regex(
+        "\\s+(?:featuring|feat\\.?|ft\\.?)\\s+.*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val topicSuffixRegex = Regex("\\s*[-–—]\\s*topic\\s*$", RegexOption.IGNORE_CASE)
+    private val emptyBracketsRegex = Regex("\\s*(?:\\(\\s*\\)|\\[\\s*\\])")
+    private val multiSpaceRegex = Regex("\\s{2,}")
+
+    /**
+     * Centralized display cleaner for all UI surfaces & Lock Screen.
+     * Removes featuring clauses (`(avec ...)`, `[avec ...]`, `(feat. ...)`, `(ft. ...)`, `(with ...)`, trailing `feat./ft.`),
+     * video/audio tags, and `- Topic` while leaving titles like `"Danse avec moi"` untouched.
+     */
+    fun cleanTrackTitle(title: String): String {
+        var out = cleanTitle(title)
+        out = bracketFeatRegex.replace(out, "")
+        out = trailingFeatRegex.replace(out, "")
+        out = topicSuffixRegex.replace(out, "")
+        out = emptyBracketsRegex.replace(out, "")
+        out = multiSpaceRegex.replace(out, " ")
+        val cleaned = out.trim { it.isWhitespace() || it == '-' || it == '–' || it == '—' || it == '|' || it == '•' }
+        return cleaned.ifEmpty { title.trim() }
+    }
 
     private val featRegex =
         Regex("\\s*[(\\[]\\s*(?:feat|ft|featuring|avec|with)\\b[^)\\]]*[)\\]]|\\s+(?:feat|ft|featuring)\\b.*$", RegexOption.IGNORE_CASE)
@@ -479,6 +517,36 @@ object AudioVersionFilter {
 
     fun filterAndRankStudio(tracks: List<Track>, query: String? = null): List<Track> =
         deduplicateTracks(tracks, query = query, preserveOrder = false)
+}
+
+object OfficialTrackResolver {
+    const val MAX_DURATION_DELTA_SECONDS = 6
+    const val STALE_DURATION_DELTA_SECONDS = 8.0
+
+    fun isSuspiciousCandidate(track: Track, query: String? = null): Boolean {
+        if (AudioVersionFilter.isExplicitClip(track)) return true
+        if (AudioVersionFilter.isVideoThumb(track.thumbnail) && !AudioVersionFilter.isOfficialSquareThumb(track.thumbnail)) {
+            return true
+        }
+        return AudioVersionFilter.isUnwantedVersion(track.title, query ?: "")
+    }
+
+    fun matchesOfficialDuration(candidateSeconds: Int, officialSeconds: Int): Boolean {
+        if (candidateSeconds <= 0 || officialSeconds <= 0) return true
+        return abs(candidateSeconds - officialSeconds) <= MAX_DURATION_DELTA_SECONDS
+    }
+
+    fun isCacheEntryStale(song: Track?, refSeconds: Double): Boolean {
+        if (song == null) return false
+        if (AudioVersionFilter.isExplicitClip(song)) return true
+        if (AudioVersionFilter.isVideoThumb(song.thumbnail) && !AudioVersionFilter.isOfficialSquareThumb(song.thumbnail)) {
+            return true
+        }
+        if (refSeconds > 30.0 && song.seconds > 30 && abs(refSeconds - song.seconds.toDouble()) > STALE_DURATION_DELTA_SECONDS) {
+            return true
+        }
+        return false
+    }
 }
 
 @Immutable

@@ -93,6 +93,23 @@ object ZsOfficialAudio {
         prefs?.edit()?.putString(trackId, encode(value))?.apply()
     }
 
+    fun remove(trackId: String) {
+        refs.remove(trackId)
+        prefs?.edit()?.remove(trackId)?.apply()
+    }
+
+    fun purgeStale(tracks: List<Track>): Set<String> {
+        val stale = HashSet<String>()
+        for (track in tracks) {
+            val r = ref(track.id) ?: continue
+            if (app.zsound.android.model.OfficialTrackResolver.isCacheEntryStale(r.track, r.seconds)) {
+                stale.add(track.id)
+                remove(track.id)
+            }
+        }
+        return stale
+    }
+
     fun clear() {
         refs.clear()
         prefs?.edit()?.clear()?.apply()
@@ -301,7 +318,13 @@ object ZsoundAudioExtractor {
      * lookup 0.8 s (2 s for a clip) after the track's own stream is ready, then plays that one; the answer is kept.
      */
     suspend fun resolve(track: Track, bypassCache: Boolean = false, urgent: Boolean = false): ResolvedStream {
-        ZsOfficialAudio.ref(track.id)?.let { return resolve(it.id, bypassCache) }
+        ZsOfficialAudio.ref(track.id)?.let { ref ->
+            if (app.zsound.android.model.OfficialTrackResolver.isCacheEntryStale(ref.track, ref.seconds)) {
+                ZsOfficialAudio.remove(track.id)
+            } else {
+                return resolve(ref.id, bypassCache)
+            }
+        }
         // Outside the caller's scope on purpose: a clip's own stream must never hold back its official song.
         val own = refreshScope.async { resolve(track.id, bypassCache) }
         val lookup = officialLookup(track, own)

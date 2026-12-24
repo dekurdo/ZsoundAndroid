@@ -268,9 +268,15 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
         repo.applyOfficialMetadata(offline::isDownloaded)
         if (repo.prefs.value.offlineMode) return
         val lib = repo.library.value
-        val clips = (lib.likes + lib.playlists.flatMap { it.tracks } + lib.recents + offline.entries.value.map { it.track })
+        val allSaved = lib.likes + lib.playlists.flatMap { it.tracks } + lib.recents + offline.entries.value.map { it.track }
+        val staleIds = ZsOfficialAudio.purgeStale(allSaved)
+        val clips = allSaved
             .distinctBy { it.id }
-            .filter { AudioVersionFilter.isExplicitClip(it) && ZsOfficialAudio.ref(it.id) == null }
+            .filter {
+                it.id in staleIds ||
+                    (AudioVersionFilter.isExplicitClip(it) && ZsOfficialAudio.ref(it.id) == null) ||
+                    (AudioVersionFilter.isVideoThumb(it.thumbnail) && !AudioVersionFilter.isOfficialSquareThumb(it.thumbnail) && ZsOfficialAudio.ref(it.id) == null)
+            }
             .shuffled() // a clip without official song must not hold back the others at every launch
             .take(40)
         for (clip in clips) {
@@ -553,11 +559,13 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }.onFailure { err ->
+                        if (err is kotlinx.coroutines.CancellationException || !isActive) return@launch
+                        android.util.Log.w("ZsSearch", "Instant search failed for '$trimmed': ${err.message}", err)
                         _searchState.update {
                             it.copy(
                                 isLoading = false,
                                 errorMessage = if (it.results.songs.isEmpty() && it.results.artists.isEmpty()) {
-                                    err.message ?: "Erreur réseau"
+                                    "Recherche impossible. Vérifie ta connexion."
                                 } else null
                             )
                         }
@@ -618,8 +626,10 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(results = results, isLoading = false, errorMessage = null)
                 }
             }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException || !isActive) return@launch
+                android.util.Log.w("ZsSearch", "Search failed for '$q': ${err.message}", err)
                 _searchState.update {
-                    it.copy(isLoading = false, errorMessage = err.message ?: "Erreur réseau")
+                    it.copy(isLoading = false, errorMessage = "Recherche impossible. Vérifie ta connexion.")
                 }
             }
         }

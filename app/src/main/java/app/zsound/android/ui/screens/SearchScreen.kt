@@ -716,7 +716,7 @@ private fun RecentHistoryRow(
     onRemove: () -> Unit
 ) {
     val isArtist = item.collection?.kind == CollectionKind.ARTIST
-    val rowTitle = item.track?.title ?: item.collection?.zsDisplayTitle ?: item.query.orEmpty()
+    val rowTitle = item.track?.displayTitle ?: item.collection?.zsDisplayTitle ?: item.query.orEmpty()
     val rowSub = item.track?.artist ?: item.collection?.displaySubtitle ?: "Recherche"
     val rowThumb = item.track?.thumbnail ?: item.collection?.thumbnail
     Row(

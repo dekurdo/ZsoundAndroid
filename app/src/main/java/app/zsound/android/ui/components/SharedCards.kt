@@ -176,7 +176,7 @@ fun OfflineDownloadButton(
             titleContentColor = palette.textPrimary,
             textContentColor = palette.textSecondary,
             title = { Text("Supprimer du mode hors-ligne ?", fontWeight = FontWeight.Bold) },
-            text = { Text("« ${track.title} » sera supprimé de cet appareil.") },
+            text = { Text("« ${track.displayTitle} » sera supprimé de cet appareil.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -368,7 +368,7 @@ fun TrackCard(
         ) {
             AsyncImage(
                 model = offlineUi.coverModel(track, 420),
-                contentDescription = track.title,
+                contentDescription = track.displayTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -410,7 +410,7 @@ fun TrackCard(
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = track.title,
+            text = track.displayTitle,
             color = if (isActive) palette.accentLight else palette.textPrimary,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.SemiBold,
@@ -546,7 +546,7 @@ fun TrackRow(
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track.title,
+                text = track.displayTitle,
                 color = if (isActive) palette.accentLight else palette.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,

@@ -285,7 +285,7 @@ fun TrackActionsBottomSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AsyncImage(
                     model = sizedThumb(track.thumbnail, 180),
-                    contentDescription = track.title,
+                    contentDescription = track.displayTitle,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(52.dp)
@@ -295,7 +295,7 @@ fun TrackActionsBottomSheet(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = track.title,
+                        text = track.displayTitle,
                         color = palette.textPrimary,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.Bold,

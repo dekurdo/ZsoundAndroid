@@ -361,7 +361,7 @@ fun FullPlayerScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = track.title,
+                        text = track.displayTitle,
                         color = palette.textPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -801,7 +801,7 @@ private fun FullPlayerArtworkStage(
             }
             AsyncImage(
                 model = request,
-                contentDescription = target.title,
+                contentDescription = target.displayTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .aspectRatio(1f)
@@ -1368,7 +1368,7 @@ private fun QueueTrackLine(track: Track, palette: ZSPalette, offlineUi: OfflineU
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         AsyncImage(
             model = offlineUi.coverModel(track, 120),
-            contentDescription = track.title,
+            contentDescription = track.displayTitle,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(46.dp)
@@ -1378,7 +1378,7 @@ private fun QueueTrackLine(track: Track, palette: ZSPalette, offlineUi: OfflineU
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track.title,
+                text = track.displayTitle,
                 color = if (active) palette.accentLight else palette.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,

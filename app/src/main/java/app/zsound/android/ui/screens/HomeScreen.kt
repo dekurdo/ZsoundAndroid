@@ -494,14 +494,14 @@ private fun QuickGridCard(
     ) {
         AsyncImage(
             model = offlineUi.coverModel(track, 160),
-            contentDescription = track.title,
+            contentDescription = track.displayTitle,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(54.dp)
                 .background(palette.cardFillStrong)
         )
         Text(
-            text = track.title,
+            text = track.displayTitle,
             color = if (isActive) palette.accentLight else palette.textPrimary,
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,

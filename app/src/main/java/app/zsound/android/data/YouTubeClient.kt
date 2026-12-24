@@ -45,8 +45,9 @@ object YouTubeClient {
     const val PRODUCER_USER_AGENT =
         "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     private const val WEB_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
-    private const val CLIENT_VERSION = "1.20260707.12.00"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+    private const val CLIENT_VERSION = "1.20261213.16.00"
+    private const val CONSENT_COOKIE = "SOCS=CAI"
     private const val SONGS_ONLY_PARAMS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
     private const val MUSIC_BASE = "https://music.youtube.com/youtubei/v1/"
 
@@ -121,16 +122,26 @@ object YouTubeClient {
             .post(reqBody)
             .header("Content-Type", "application/json")
             .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .header("Cookie", CONSENT_COOKIE)
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", CLIENT_VERSION)
             .header("User-Agent", WEB_USER_AGENT)
             .apply { cachedVisitor?.let { header("X-Goog-Visitor-Id", it) } }
             .build()
         okHttp.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
-                android.util.Log.w("ZsExtractor", "YouTube Music refused ${endpoint.take(20)}: HTTP ${res.code}")
+                val snippet = runCatching { res.body?.string()?.take(200).orEmpty() }.getOrDefault("")
+                android.util.Log.w("ZsSearch", "YouTube Music refused ${endpoint.take(32)}: HTTP ${res.code} $snippet")
                 return@withContext null
             }
             val text = res.body?.string() ?: return@withContext null
-            val obj = JSONObject(text)
+            val obj = try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                android.util.Log.w("ZsSearch", "YouTube Music JSON decode error for ${endpoint.take(32)}: ${e.message}")
+                throw e
+            }
             obj.optJSONObject("responseContext")?.optString("visitorData")?.takeIf { it.isNotEmpty() }?.let {
                 cachedVisitor = it
                 ZsoundAudioExtractor.updateVisitorData(it)
@@ -325,18 +336,41 @@ object YouTubeClient {
         searchMemCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return@coroutineScope it.value }
 
         val coreQ = AudioVersionFilter.coreSearchQuery(query)
-        val songsDeferred = async { runCatching { search(query) }.getOrNull() }
+        val songsDeferred = async {
+            try {
+                search(query)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ZsSearch", "searchAll songsOnly failed for '$query': ${e.message}")
+                null
+            }
+        }
         val coreSongsDeferred = async {
-            if (coreQ != null) runCatching { search(coreQ) }.getOrDefault(emptyList()) else emptyList()
+            if (coreQ != null) {
+                try {
+                    search(coreQ)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ZsSearch", "searchAll coreSongs failed for '$coreQ': ${e.message}")
+                    emptyList()
+                }
+            } else emptyList()
         }
         val unfilteredDeferred = async {
-            runCatching {
+            try {
                 val body = JSONObject().apply {
                     put("context", webContext())
                     put("query", query)
                 }
                 postMusic("search", body)
-            }.getOrNull()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ZsSearch", "searchAll unfiltered failed for '$query': ${e.message}")
+                null
+            }
         }
 
         val songsOnly = songsDeferred.await().orEmpty()
@@ -390,7 +424,9 @@ object YouTubeClient {
             combined.addAll(searchTopicArtTracks(query))
         }
 
-        val rankedSongs = AudioVersionFilter.filterAndRankStudio(combined, query)
+        val rankedSongs = AudioVersionFilter.filterAndRankStudio(combined, query).ifEmpty {
+            if (combined.isNotEmpty()) AudioVersionFilter.deduplicateTracks(combined, query = null, preserveOrder = true) else emptyList()
+        }
         val res = SearchResults(
             top = parsed.top,
             songs = rankedSongs,
@@ -411,15 +447,25 @@ object YouTubeClient {
         if (!matchingLength && !AudioVersionFilter.isExplicitClip(track)) return null
         val now = System.currentTimeMillis()
         studioUpgradeCache[track.id]?.takeIf { it.expiresAtMs > now }?.let { return it.value }
-        val cleanTitle = AudioVersionFilter.cleanTitle(track.title)
+        val cleanTitle = AudioVersionFilter.cleanTrackTitle(track.title)
         val primaryArtist = ArtistParser.splitArtistNames(track.artist).firstOrNull() ?: track.artist
-        val q = listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" ")
-        val candidates = if (q.isNotBlank()) runCatching { search(q) }.getOrDefault(emptyList()) else emptyList()
-        if (candidates.isEmpty()) return null // often a network failure: not an answer to remember
-        val best = candidates.firstOrNull { cand ->
+        val q = listOf(primaryArtist, cleanTitle).filter { it.isNotBlank() }.joinToString(" ")
+        if (q.isBlank()) return null
+        val candidates = runCatching { search(q) }.getOrDefault(emptyList())
+        var best = candidates.firstOrNull { cand ->
             AudioVersionFilter.isStudioVersionOf(cand, track) &&
-                (!matchingLength || kotlin.math.abs(cand.seconds - track.seconds) <= ZsTrackDuration.OFFICIAL_LENGTH_TOLERANCE)
+                !app.zsound.android.model.OfficialTrackResolver.isSuspiciousCandidate(cand, query = null) &&
+                (!matchingLength || app.zsound.android.model.OfficialTrackResolver.matchesOfficialDuration(cand.seconds, track.seconds))
         }
+        if (best == null && !AudioVersionFilter.queryWantsVideo(track.title)) {
+            val topicCandidates = searchTopicArtTracks(q)
+            best = topicCandidates.firstOrNull { cand ->
+                AudioVersionFilter.isStudioVersionOf(cand, track) &&
+                    !app.zsound.android.model.OfficialTrackResolver.isSuspiciousCandidate(cand, query = null) &&
+                    (!matchingLength || app.zsound.android.model.OfficialTrackResolver.matchesOfficialDuration(cand.seconds, track.seconds))
+            }
+        }
+        if (candidates.isEmpty() && best == null) return null // often a network failure: not an answer to remember
         if (studioUpgradeCache.size > 160) studioUpgradeCache.clear()
         studioUpgradeCache[track.id] = CachedEntry(best, now + 30 * 60_000L)
         return best
@@ -434,7 +480,7 @@ object YouTubeClient {
     private suspend fun searchTopicArtTracks(query: String): List<Track> = withContext(Dispatchers.IO) {
         val client = JSONObject().apply {
             put("clientName", "WEB")
-            put("clientVersion", "2.20260707.01.00")
+            put("clientVersion", "2.20261213.01.00")
             put("hl", "fr")
             put("gl", "FR")
         }
@@ -447,6 +493,8 @@ object YouTubeClient {
             .post(body.toString().toRequestBody(jsonMedia))
             .header("Content-Type", "application/json")
             .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
+            .header("Cookie", CONSENT_COOKIE)
             .header("User-Agent", WEB_USER_AGENT)
             .build()
         val root = runCatching {

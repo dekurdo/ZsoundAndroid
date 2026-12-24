@@ -29,6 +29,7 @@ import app.zsound.android.model.LyricLine
 import app.zsound.android.model.LyricsResult
 import app.zsound.android.model.OfflineLibraryIndex
 import app.zsound.android.model.OfflineTrackEntry
+import app.zsound.android.model.OfficialTrackResolver
 import app.zsound.android.model.RecommendationState
 import app.zsound.android.model.ReleaseBadge
 import app.zsound.android.model.ResolvedStream
@@ -1123,5 +1124,32 @@ class CoreLogicTest {
         val backup = BackupManager.buildPortableBackup(LibraryPayload(), UserPrefs(pseudo = "Alex"), emptyList())
         assertEquals("Alex", backup.preferences?.pseudo)
         assertNull(BackupManager.decodeBackup("""{"preferences":{"autoplay":true}}""")?.preferences?.pseudo)
+    }
+
+    @Test
+    fun cleanTrackTitleAndOfficialTrackResolverWork() {
+        assertEquals("Hans Kazan 2.0", AudioVersionFilter.cleanTrackTitle("Hans Kazan 2.0 (avec Leto et La Mano 1.9)"))
+        assertEquals("Titre", AudioVersionFilter.cleanTrackTitle("Titre [avec Niska] (Official Video)"))
+        assertEquals("Song", AudioVersionFilter.cleanTrackTitle("Song (feat. Artist B)"))
+        assertEquals("Song", AudioVersionFilter.cleanTrackTitle("Song (ft. Artist C) - Topic"))
+        assertEquals("Song", AudioVersionFilter.cleanTrackTitle("Song (with Artist D) [Official Audio]"))
+        assertEquals("Song", AudioVersionFilter.cleanTrackTitle("Song feat. Artist E (Clip officiel)"))
+        assertEquals("Danse avec moi", AudioVersionFilter.cleanTrackTitle("Danse avec moi"))
+
+        val maman = Track(id = "fd1", title = "Maman ne le sait pas (avec Niska)", artist = "Ninho", seconds = 190)
+        assertEquals("Maman ne le sait pas", maman.displayTitle)
+        assertEquals("Ninho, Niska", maman.artistLine)
+
+        assertTrue(AudioVersionFilter.isUnwantedVersion("Song (Remix)", "song"))
+        assertFalse(AudioVersionFilter.isUnwantedVersion("Song (Remix)", "song remix"))
+        assertTrue(AudioVersionFilter.isUnwantedVersion("Song (Live)", "song"))
+        assertTrue(AudioVersionFilter.isUnwantedVersion("Song (Mashup)", "song"))
+        assertTrue(AudioVersionFilter.isUnwantedVersion("Song (Paroles)", "song"))
+        assertTrue(AudioVersionFilter.isUnwantedVersion("Song (Instrumental)", "song"))
+
+        assertTrue(OfficialTrackResolver.matchesOfficialDuration(185, 180))
+        assertFalse(OfficialTrackResolver.matchesOfficialDuration(190, 180))
+        assertTrue(OfficialTrackResolver.isSuspiciousCandidate(Track("v1", "Song", "A", seconds = 180, thumbnail = "https://i.ytimg.com/vi/x/hqdefault.jpg"), "song"))
+        assertTrue(OfficialTrackResolver.isCacheEntryStale(Track("v2", "Song (Clip officiel)", "A", seconds = 220, isMusicVideo = true), 220.0))
     }
 }

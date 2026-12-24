@@ -146,7 +146,7 @@ internal fun <T> List<T>.movedTo(from: Int, to: Int): List<T> {
 
 object ZsTrackDuration {
     /** Seconds of difference still considered the same recording. */
-    const val OFFICIAL_LENGTH_TOLERANCE = 4.0
+    const val OFFICIAL_LENGTH_TOLERANCE = 6.0
 
     /**
      * A stream notably longer than the song's catalog length is not the official audio (a clip or an upload with
@@ -920,7 +920,7 @@ class PlayerController(
         val track = officialized(source)
         val artUri = artworkUriOverride ?: track.thumbnail.takeIf { it.isNotEmpty() }?.let(Uri::parse)
         val meta = MediaMetadata.Builder()
-            .setTitle(track.title)
+            .setTitle(track.displayTitle)
             .setArtist(track.artistLine)
             .setAlbumTitle(track.album.ifEmpty { _state.value.source?.title ?: "Zsound" })
             .setArtworkUri(artUri)
@@ -1077,7 +1077,7 @@ class PlayerController(
         val s = _state.value
         if (s.current == null) {
             originalOrder = null
-            _state.update { it.copy(queue = listOf(track), source = PlaySource(track.title, app.zsound.android.model.CollectionKind.SHELF)) }
+            _state.update { it.copy(queue = listOf(track), source = PlaySource(track.displayTitle, app.zsound.android.model.CollectionKind.SHELF)) }
             playAt(0, autoplay = false)
             showToast(toast)
             return

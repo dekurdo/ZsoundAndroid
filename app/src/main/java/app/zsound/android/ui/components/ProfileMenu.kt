@@ -288,7 +288,7 @@ fun ListeningStatsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 Text("Top titres", color = palette.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
-            items(topTracks) { (track, count) -> StatLine("${track.title} · ${track.artist}", "$count écoutes", palette) }
+            items(topTracks) { (track, count) -> StatLine("${track.displayTitle} · ${track.artistLine}", "$count écoutes", palette) }
             if (plays.isEmpty()) {
                 item { Text("Écoute quelques titres pour voir tes stats ici.", color = palette.textMuted, fontSize = 14.sp) }
             }
