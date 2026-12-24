@@ -27,7 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -639,7 +639,7 @@ fun ArtistDetailScreen(
                                     },
                                     shape = CircleShape
                                 ) {
-                                    Icon(Icons.Filled.AutoAwesome, null, tint = palette.accentLight, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Filled.Radio, null, tint = palette.accentLight, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text("Mix Artiste", color = palette.accentLight, fontWeight = FontWeight.Bold)
                                 }

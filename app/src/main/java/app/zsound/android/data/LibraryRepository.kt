@@ -19,6 +19,7 @@ import app.zsound.android.model.RepeatMode
 import app.zsound.android.model.Shelf
 import app.zsound.android.model.Track
 import app.zsound.android.model.ZSMix
+import app.zsound.android.model.ZsPseudo
 import app.zsound.android.player.EQPreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +81,8 @@ data class UserPrefs(
     val bassBoostDb: Double = 0.0,
     val audioCacheMaxMb: Int = 2048,
     val zsQualityEnhancement: Boolean = true,
-    val zsQualityProfile: String = "signature"
+    val zsQualityProfile: String = "signature",
+    val pseudo: String = ""
 )
 
 class LibraryRepository(private val context: Context) {
@@ -117,6 +119,7 @@ class LibraryRepository(private val context: Context) {
         val AUDIO_CACHE_MB = androidx.datastore.preferences.core.intPreferencesKey("zs.audioCacheMaxMb")
         val ZS_QUALITY_ENHANCEMENT = booleanPreferencesKey("zs.zsQualityEnhancement")
         val ZS_QUALITY_PROFILE = stringPreferencesKey("zs.zsQualityProfile")
+        val PSEUDO = stringPreferencesKey("zs.pseudo")
     }
 
     init {
@@ -142,7 +145,8 @@ class LibraryRepository(private val context: Context) {
                 bassBoostDb = map[Keys.BASS_BOOST] ?: 0.0,
                 audioCacheMaxMb = AudioDiskCache.normalizeCapMb(map[Keys.AUDIO_CACHE_MB] ?: AudioDiskCache.DEFAULT_MAX_MB),
                 zsQualityEnhancement = map[Keys.ZS_QUALITY_ENHANCEMENT] ?: true,
-                zsQualityProfile = map[Keys.ZS_QUALITY_PROFILE] ?: "signature"
+                zsQualityProfile = map[Keys.ZS_QUALITY_PROFILE] ?: "signature",
+                pseudo = map[Keys.PSEUDO] ?: ""
             )
         }
     }
@@ -200,6 +204,7 @@ class LibraryRepository(private val context: Context) {
                         p[Keys.AUDIO_CACHE_MB] = next.audioCacheMaxMb
                         p[Keys.ZS_QUALITY_ENHANCEMENT] = next.zsQualityEnhancement
                         p[Keys.ZS_QUALITY_PROFILE] = next.zsQualityProfile
+                        p[Keys.PSEUDO] = next.pseudo
                     }
                 }
             }
@@ -437,7 +442,8 @@ class LibraryRepository(private val context: Context) {
                     eqBands = bp.eqBands?.takeIf { it.size == 6 } ?: p.eqBands,
                     bassBoostDb = bp.bassBoostDb ?: p.bassBoostDb,
                     zsQualityEnhancement = bp.zsQualityEnhancement ?: p.zsQualityEnhancement,
-                    zsQualityProfile = bp.zsQualityProfile ?: p.zsQualityProfile
+                    zsQualityProfile = bp.zsQualityProfile ?: p.zsQualityProfile,
+                    pseudo = bp.pseudo?.let(ZsPseudo::clean)?.ifEmpty { null } ?: p.pseudo
                 )
             }
         }

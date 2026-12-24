@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,17 +30,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,54 +56,102 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.zsound.android.model.PlayRecord
+import app.zsound.android.model.ZsPseudo
 import app.zsound.android.ui.screens.TopBackBar
 import app.zsound.android.ui.theme.GlassSurface
 import app.zsound.android.ui.theme.ZSPalette
 import kotlin.math.roundToInt
 
-/** Round profile picture, initials when there is no picture, neutral icon in guest mode. */
+/** Round profile picture: the initial of the pseudo, a neutral icon while there is none. */
 @Composable
 fun ProfileAvatar(
     palette: ZSPalette,
+    pseudo: String,
     size: Dp = 36.dp,
     modifier: Modifier = Modifier
 ) {
-    val rim = if (palette.isAmoled) Color.White.copy(alpha = 0.32f) else palette.accentLight.copy(alpha = 0.55f)
+    val initial = ZsPseudo.initial(pseudo)
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(palette.cardFill)
-            .border(1.dp, rim, CircleShape),
+            .background(if (initial != null) palette.accent else palette.cardFillStrong)
+            .semantics { contentDescription = "Profil" },
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Filled.Person,
-            contentDescription = "Profil",
-            tint = palette.textMuted,
-            modifier = Modifier.size(size * 0.55f)
-        )
+        if (initial != null) {
+            Text(initial, color = Color.White, fontSize = (size.value * 0.44f).sp, fontWeight = FontWeight.SemiBold)
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Person,
+                contentDescription = null,
+                tint = palette.textSecondary,
+                modifier = Modifier.size(size * 0.55f)
+            )
+        }
     }
 }
 
-/** Liquid Glass side menu, Spotify style: closes on an outside tap or a swipe to the left. */
+/** Asks for the pseudo; an empty name removes it. */
+@Composable
+fun PseudoDialog(pseudo: String, palette: ZSPalette, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(pseudo) }
+    val save = {
+        onSave(text)
+        onDismiss()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        title = { Text("Ton pseudo", color = palette.textPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.take(ZsPseudo.MAX_LENGTH) },
+                singleLine = true,
+                placeholder = { Text("Pseudo", color = palette.textMuted) },
+                supportingText = { Text("Visible seulement sur ton téléphone", color = palette.textMuted) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = palette.textPrimary,
+                    unfocusedTextColor = palette.textPrimary,
+                    cursorColor = palette.accentLight,
+                    focusedBorderColor = palette.accentLight,
+                    unfocusedBorderColor = palette.edge
+                )
+            )
+        },
+        confirmButton = { TextButton(onClick = save) { Text("Enregistrer", color = palette.accentLight) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler", color = palette.textMuted) } }
+    )
+}
+
+/** Side menu, Spotify style: closes on an outside tap or a swipe to the left. */
 @Composable
 fun ProfileDrawer(
     open: Boolean,
     palette: ZSPalette,
+    pseudo: String,
+    onPseudoChange: (String) -> Unit,
     onClose: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenRecents: () -> Unit,
     onOpenNews: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    var editing by remember { mutableStateOf(false) }
+    if (editing) PseudoDialog(pseudo, palette, onSave = onPseudoChange, onDismiss = { editing = false })
     AnimatedVisibility(visible = open, enter = fadeIn(), exit = fadeOut()) {
         Box(
             modifier = Modifier
@@ -138,20 +192,25 @@ fun ProfileDrawer(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { editing = true }
+                        .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ProfileAvatar(palette = palette, size = 52.dp)
+                    ProfileAvatar(palette = palette, pseudo = pseudo, size = 52.dp)
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "Mon Zsound",
-                        color = palette.textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pseudo.ifEmpty { "Choisir un pseudo" },
+                            color = palette.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (pseudo.isNotEmpty()) Text("Modifier le pseudo", color = palette.textMuted, fontSize = 13.sp)
+                    }
                 }
                 Box(
                     modifier = Modifier

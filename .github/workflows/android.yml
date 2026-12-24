@@ -37,7 +37,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="0.0.10.4"
+            VER="0.0.10.5"
           fi
           # Run numbers restarted at 1 with the repository move: stay above the published version codes.
           CODE=$((100 + ${GITHUB_RUN_NUMBER:-1}))
@@ -88,10 +88,10 @@ jobs:
           body: |
             ## Zsound Android v${{ steps.ver.outputs.version }}
 
-            - Lecture réparée : les adresses audio refusées par YouTube ne sont plus utilisées, et le son part bien plus vite
-            - Vraies durées, titres et pochettes des sons officiels à la place de ceux des clips, y compris dans tes likes et playlists
-            - Glisser un titre vers la droite l'ajoute à la file d'attente sans jamais le lancer
-            - File d'attente : un titre déjà prévu est déplacé au lieu d'être doublé, et tes ajouts restent en premier même en aléatoire
-            - La suite se prépare avant la fin du dernier titre
+            - Ton pseudo : choisis-le dans le menu du profil ou dans les réglages, il s'affiche sur l'accueil et suit ta sauvegarde
+            - Interface plus sobre : fonds unis, vraies pochettes à la place des dégradés, moins de décorations
+            - Titres likés, Récents, Playlists et Artistes suivis en un geste depuis l'accueil
+            - Réseau faible (4G, métro) : la lecture insiste plus longtemps et reprend au même endroit, avec moins de micro-coupures
+            - Accueil : glisser un titre de la grille vers la droite l'ajoute à la file d'attente
           files: Zsound-android.apk
           make_latest: true

@@ -62,6 +62,8 @@ import app.zsound.android.data.UserPrefs
 import app.zsound.android.model.AppThemeMode
 import app.zsound.android.model.AudioQuality
 import app.zsound.android.model.formatStorageBytes
+import app.zsound.android.ui.components.ProfileAvatar
+import app.zsound.android.ui.components.PseudoDialog
 import app.zsound.android.ui.theme.ZSPalette
 import app.zsound.android.ui.theme.ZsoundLogoMark
 import app.zsound.android.ui.viewmodel.UpdateUiState
@@ -78,6 +80,7 @@ fun SettingsScreen(
     pendingRedownloadCount: Int,
     bottomPadding: Dp,
     palette: ZSPalette,
+    onPseudoChange: (String) -> Unit,
     onThemeChange: (AppThemeMode) -> Unit,
     onWifiQualityChange: (AudioQuality) -> Unit,
     onCellularQualityChange: (AudioQuality) -> Unit,
@@ -110,6 +113,8 @@ fun SettingsScreen(
 ) {
     var askClearAllOffline by remember { mutableStateOf(false) }
     var showEqSheet by remember { mutableStateOf(false) }
+    var editPseudo by remember { mutableStateOf(false) }
+    if (editPseudo) PseudoDialog(prefs.pseudo, palette, onSave = onPseudoChange, onDismiss = { editPseudo = false })
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
@@ -124,8 +129,31 @@ fun SettingsScreen(
             )
         }
 
+        item(key = "profile_section") {
+            SettingsCard(title = "Profil", palette = palette) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { editPseudo = true },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ProfileAvatar(palette = palette, pseudo = prefs.pseudo, size = 44.dp)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Pseudo", color = palette.textMuted, fontSize = 12.5.sp)
+                        Text(
+                            text = prefs.pseudo.ifEmpty { "Choisir un pseudo" },
+                            color = palette.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                    Text("Modifier", color = palette.accentLight, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
         item(key = "theme_section") {
-            SettingsCard(title = "APPARENCE", palette = palette) {
+            SettingsCard(title = "Apparence", palette = palette) {
                 Text("Thème de l'interface", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -162,7 +190,7 @@ fun SettingsScreen(
         }
 
         item(key = "quality_wifi_section") {
-            SettingsCard(title = "QUALITÉ AUDIO · WI-FI", palette = palette) {
+            SettingsCard(title = "Qualité audio en Wi-Fi", palette = palette) {
                 AudioQuality.entries.forEachIndexed { idx, q ->
                     QualityRow(
                         quality = q,
@@ -178,7 +206,7 @@ fun SettingsScreen(
         }
 
         item(key = "quality_cell_section") {
-            SettingsCard(title = "QUALITÉ AUDIO · CELLULAIRE", palette = palette) {
+            SettingsCard(title = "Qualité audio en cellulaire", palette = palette) {
                 AudioQuality.entries.forEachIndexed { idx, q ->
                     QualityRow(
                         quality = q,
@@ -194,7 +222,7 @@ fun SettingsScreen(
         }
 
         item(key = "playback_section") {
-            SettingsCard(title = "AUDIO & ÉGALISEUR", palette = palette) {
+            SettingsCard(title = "Audio et égaliseur", palette = palette) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -330,7 +358,7 @@ fun SettingsScreen(
         }
 
         item(key = "offline_storage_section") {
-            SettingsCard(title = "STOCKAGE / HORS-LIGNE", palette = palette) {
+            SettingsCard(title = "Stockage et hors-ligne", palette = palette) {
                 ToggleRow(
                     title = "Mode hors-ligne",
                     subtitle = "Bloque le streaming réseau et n'affiche que les titres téléchargés",
@@ -464,7 +492,7 @@ fun SettingsScreen(
         }
 
         item(key = "radar_transfer_section") {
-            SettingsCard(title = "PLAYLISTS & RADAR", palette = palette) {
+            SettingsCard(title = "Playlists et radar", palette = palette) {
                 ToggleRow(
                     title = "Radar du vendredi (09h00)",
                     subtitle = "Notification locale des sorties de tes artistes suivis",
@@ -526,7 +554,7 @@ fun SettingsScreen(
         }
 
         item(key = "backup_section") {
-            SettingsCard(title = "DONNÉES & SAUVEGARDE", palette = palette) {
+            SettingsCard(title = "Données et sauvegarde", palette = palette) {
                 Text(
                     text = "Android Auto Backup actif : likes, playlists, réglages, EQ et liste hors-ligne sont sauvegardés automatiquement (sans les fichiers audio lourds).",
                     color = palette.textMuted,
@@ -572,7 +600,7 @@ fun SettingsScreen(
         }
 
         item(key = "updates_section") {
-            SettingsCard(title = "MISES À JOUR (SANS PC)", palette = palette) {
+            SettingsCard(title = "Mises à jour", palette = palette) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -637,7 +665,7 @@ fun SettingsScreen(
         }
 
         item(key = "about_section") {
-            SettingsCard(title = "À PROPOS", palette = palette) {
+            SettingsCard(title = "À propos", palette = palette) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ZsoundLogoMark(size = 38.dp)
                     Spacer(modifier = Modifier.width(12.dp))
@@ -823,9 +851,8 @@ private fun SettingsCard(
         Text(
             text = title,
             color = palette.textMuted,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.1.sp,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
         )
         Column(

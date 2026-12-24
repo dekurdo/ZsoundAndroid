@@ -39,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -202,15 +201,7 @@ private fun ZsoundAppRoot(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                if (palette.isAmoled) {
-                    Brush.verticalGradient(listOf(palette.bg, palette.bg))
-                } else {
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xFF0E1B3D), palette.bg, palette.bg)
-                    )
-                }
-            )
+            .background(palette.bg)
     ) {
         Column(
             modifier = Modifier
@@ -425,7 +416,11 @@ private fun ZsoundAppRoot(
                         offlineUi = offlineUi,
                         bottomPadding = bottomClearance,
                         palette = palette,
+                        pseudo = prefs.pseudo,
                         onOpenProfile = { vm.setProfileDrawerOpen(true) },
+                        onOpenLiked = { vm.pushDestination(NavDestination.LikedTracksDetail) },
+                        onOpenRecents = { vm.pushDestination(NavDestination.RecentsDetail) },
+                        onOpenLibrary = { vm.openLibrary(it) },
                         onRefresh = { vm.loadHome(forceRefresh = true) },
                         onDisableOffline = { vm.setOfflineMode(false) },
                         onOpenDownloads = { vm.openDownloads() },
@@ -500,6 +495,7 @@ private fun ZsoundAppRoot(
                         pendingRedownloadCount = pendingRedownloads.size,
                         bottomPadding = bottomClearance,
                         palette = palette,
+                        onPseudoChange = { vm.setPseudo(it) },
                         onThemeChange = { vm.setThemeMode(it) },
                         onWifiQualityChange = { vm.setWifiQuality(it) },
                         onCellularQualityChange = { vm.setCellularQuality(it) },
@@ -581,6 +577,8 @@ private fun ZsoundAppRoot(
         ProfileDrawer(
             open = profileDrawerOpen,
             palette = palette,
+            pseudo = prefs.pseudo,
+            onPseudoChange = { vm.setPseudo(it) },
             onClose = { vm.setProfileDrawerOpen(false) },
             onOpenStats = { vm.openFromDrawer(NavDestination.ListeningStats) },
             onOpenRecents = { vm.openFromDrawer(NavDestination.RecentsDetail) },

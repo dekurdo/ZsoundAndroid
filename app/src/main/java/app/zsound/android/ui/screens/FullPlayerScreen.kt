@@ -975,11 +975,9 @@ private fun FullPlayerTransportBar(
                         scaleY = playScale
                     }
                     .shadow(
-                        elevation = if (isPlaying) 18.dp else 12.dp,
+                        elevation = 8.dp,
                         shape = CircleShape,
-                        clip = false,
-                        ambientColor = if (isPlaying) palette.accent else Color.Black,
-                        spotColor = if (isPlaying) palette.accent else Color.Black
+                        clip = false
                     )
                     .clip(CircleShape)
                     .background(Color.White)

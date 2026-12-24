@@ -1,5 +1,6 @@
 package app.zsound.android.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,8 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,8 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,16 +51,17 @@ import app.zsound.android.data.LibraryPayload
 import app.zsound.android.model.CollectionItem
 import app.zsound.android.model.Track
 import app.zsound.android.model.ZSMix
+import app.zsound.android.model.ZsPseudo
 import app.zsound.android.model.sizedThumb
 import app.zsound.android.ui.components.OfflineUiSnapshot
+import app.zsound.android.ui.components.ProfileAvatar
 import app.zsound.android.ui.components.ShelfSection
 import app.zsound.android.ui.components.ShimmerBox
 import app.zsound.android.ui.components.TrackCard
+import app.zsound.android.ui.components.swipeToQueue
 import app.zsound.android.ui.theme.ZSPalette
-import app.zsound.android.ui.theme.ZsoundLogoMark
-import app.zsound.android.ui.theme.colorFromHex
-import app.zsound.android.ui.theme.darkLiquidGlass
 import app.zsound.android.ui.viewmodel.HomeUiState
+import app.zsound.android.ui.viewmodel.LibraryFilter
 import app.zsound.android.ui.viewmodel.ReleaseRadarUiState
 import coil.compose.AsyncImage
 import java.util.Calendar
@@ -73,7 +79,11 @@ fun HomeScreen(
     offlineUi: OfflineUiSnapshot,
     bottomPadding: androidx.compose.ui.unit.Dp,
     palette: ZSPalette,
-    onOpenProfile: () -> Unit = {},
+    pseudo: String,
+    onOpenProfile: () -> Unit,
+    onOpenLiked: () -> Unit,
+    onOpenRecents: () -> Unit,
+    onOpenLibrary: (LibraryFilter) -> Unit,
     onRefresh: () -> Unit,
     onDisableOffline: () -> Unit,
     onOpenDownloads: () -> Unit,
@@ -83,14 +93,7 @@ fun HomeScreen(
     onOpenMix: (ZSMix) -> Unit,
     onPlayMix: (ZSMix) -> Unit
 ) {
-    val greeting = remember {
-        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> "Bonjour"
-            in 12..17 -> "Bon après-midi"
-            in 18..22 -> "Bonsoir"
-            else -> "Bonne nuit"
-        }
-    }
+    val greeting = remember(pseudo) { ZsPseudo.greeting(Calendar.getInstance().get(Calendar.HOUR_OF_DAY), pseudo) }
     val quickGridTracks = remember(library.recents, library.likes) {
         (library.recents.take(6) + library.likes).distinctBy { it.id }.take(6)
     }
@@ -121,27 +124,32 @@ fun HomeScreen(
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ZsoundLogoMark(size = 34.dp)
-                    Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = greeting,
                         color = palette.textPrimary,
-                        fontSize = 26.sp,
+                        fontSize = 24.sp,
+                        lineHeight = 28.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    app.zsound.android.ui.components.ProfileAvatar(
-                        palette = palette,
-                        size = 36.dp,
-                        modifier = Modifier.clickable(onClick = onOpenProfile)
-                    )
-                    IconButton(onClick = onRefresh) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Actualiser",
-                            tint = palette.textMuted
-                        )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    IconButton(onClick = onOpenProfile, modifier = Modifier.size(48.dp)) {
+                        ProfileAvatar(palette = palette, pseudo = pseudo, size = 36.dp)
                     }
+                }
+            }
+
+            item(key = "quick_access") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickAccess(Icons.Filled.Favorite, "Titres likés", palette, onOpenLiked)
+                    QuickAccess(Icons.Filled.History, "Récents", palette, onOpenRecents)
+                    QuickAccess(Icons.AutoMirrored.Filled.QueueMusic, "Playlists", palette) { onOpenLibrary(LibraryFilter.PLAYLISTS) }
+                    QuickAccess(Icons.Filled.Person, "Artistes", palette) { onOpenLibrary(LibraryFilter.ARTISTS) }
                 }
             }
 
@@ -270,26 +278,29 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             item(key = "fy_discover") {
-                                ForYouGlassCard(
+                                ForYouCard(
                                     title = "Découvertes de la semaine",
-                                    subtitle = "Pépites personnalisées",
+                                    subtitle = "Nouveautés pour toi",
+                                    cover = releaseRadarState.items.firstOrNull()?.collection?.thumbnail,
                                     palette = palette,
                                     onClick = onOpenReleaseRadar
                                 )
                             }
                             item(key = "fy_mix") {
-                                ForYouGlassCard(
+                                ForYouCard(
                                     title = "Mix du moment",
                                     subtitle = "Adapté à cette heure",
+                                    cover = zsMixes.firstOrNull()?.seed?.thumbnail,
                                     palette = palette,
                                     onClick = { zsMixes.firstOrNull()?.let(onOpenMix) }
                                 )
                             }
                             if (library.recents.isNotEmpty()) {
                                 item(key = "fy_loop") {
-                                    ForYouGlassCard(
+                                    ForYouCard(
                                         title = "En boucle",
                                         subtitle = "${library.recents.size.coerceAtMost(20)} titres",
+                                        cover = library.recents.first().thumbnail,
                                         palette = palette,
                                         onClick = {
                                             val first = library.recents.first()
@@ -471,17 +482,14 @@ private fun QuickGridCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val lastSwipeMs = remember { LongArray(1) }
     Row(
         modifier = modifier
+            .swipeToQueue(track, palette) { lastSwipeMs[0] = SystemClock.uptimeMillis() }
             .height(54.dp)
-            .darkLiquidGlass(
-                cornerRadius = 10.dp,
-                tint = if (isActive) palette.accent else null,
-                tintAlpha = if (isActive) 0.34f else null,
-                borderAlpha = if (isActive) 0.30f else 0.16f,
-                palette = palette
-            )
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isActive) palette.accent.copy(alpha = 0.24f) else palette.cardFillStrong)
+            .clickable { if (SystemClock.uptimeMillis() - lastSwipeMs[0] >= 300) onClick() },
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(
@@ -507,10 +515,30 @@ private fun QuickGridCard(
     }
 }
 
+/** One-tap shortcut under the greeting; the four share the width equally. */
 @Composable
-private fun ForYouGlassCard(
+private fun RowScope.QuickAccess(icon: ImageVector, label: String, palette: ZSPalette, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .height(62.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(palette.cardFillStrong)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(text = label, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ForYouCard(
     title: String,
     subtitle: String,
+    cover: String?,
     palette: ZSPalette,
     onClick: () -> Unit
 ) {
@@ -522,22 +550,30 @@ private fun ForYouGlassCard(
         Box(
             modifier = Modifier
                 .size(148.dp)
-                .darkLiquidGlass(cornerRadius = 14.dp, palette = palette)
-                .padding(12.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.cardFillStrong),
+            contentAlignment = Alignment.Center
         ) {
-            ZsoundLogoMark(size = 20.dp, modifier = Modifier.align(Alignment.TopStart))
-            Text(
-                text = title,
-                color = palette.textPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold,
-                lineHeight = 18.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.BottomStart)
-            )
+            if (cover.isNullOrBlank()) {
+                Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = palette.textMuted, modifier = Modifier.size(40.dp))
+            } else {
+                AsyncImage(
+                    model = sizedThumb(cover, 420),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = title,
+            color = palette.textPrimary,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Text(
             text = subtitle,
             color = palette.textMuted,
@@ -555,43 +591,22 @@ private fun ZSMixCard(
     onOpen: () -> Unit,
     onPlay: () -> Unit
 ) {
-    val accent = colorFromHex(mix.accentHex)
     Column(
         modifier = Modifier
             .width(154.dp)
-            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onOpen)
     ) {
         Box(
             modifier = Modifier
                 .size(154.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(accent.copy(alpha = 0.35f))
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.cardFillStrong)
         ) {
             AsyncImage(
                 model = sizedThumb(mix.seed.thumbnail, 420),
                 contentDescription = mix.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.35f),
-                                Color.Transparent,
-                                accent.copy(alpha = 0.72f)
-                            )
-                        )
-                    )
-            )
-            ZsoundLogoMark(
-                size = 24.dp,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(9.dp)
             )
             IconButton(
                 onClick = onPlay,

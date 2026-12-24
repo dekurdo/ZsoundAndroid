@@ -1227,6 +1227,28 @@ fun formatStorageBytes(bytes: Long): String {
     }
 }
 
+/** The listener's nickname: kept on this device, shown in the greeting and in the profile menu. */
+object ZsPseudo {
+    const val MAX_LENGTH = 24
+
+    fun clean(raw: String): String {
+        val cut = raw.trim().split(Regex("\\s+")).joinToString(" ").take(MAX_LENGTH)
+        return (if (cut.lastOrNull()?.isHighSurrogate() == true) cut.dropLast(1) else cut).trim()
+    }
+
+    fun initial(pseudo: String): String? = pseudo.firstOrNull { it.isLetterOrDigit() }?.uppercase()
+
+    fun greeting(hour: Int, pseudo: String): String {
+        val hello = when {
+            hour < 5 -> "Bonne nuit"
+            hour < 12 -> "Bonjour"
+            hour < 18 -> "Bon après-midi"
+            else -> "Bonsoir"
+        }
+        return if (pseudo.isBlank()) hello else "$hello, $pseudo"
+    }
+}
+
 fun formatTime(seconds: Double): String {
     if (!seconds.isFinite() || seconds < 0) return "0:00"
     val total = seconds.toInt()

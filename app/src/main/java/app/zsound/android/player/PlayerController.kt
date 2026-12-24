@@ -210,6 +210,9 @@ private object ZsBufferSizeProvider : DefaultAudioSink.AudioTrackBufferSizeProvi
     )
 }
 
+/** Silent retries on a weak network before the player stops and says so. */
+private const val MAX_RETRIES = 8
+
 @OptIn(UnstableApi::class)
 class PlayerController(
     private val context: Context,
@@ -415,8 +418,9 @@ class PlayerController(
                 .build()
         }
         val loadControl = DefaultLoadControl.Builder()
-            // Deep reserve so a network drop does not cut the music (audio only: about 3 MB at 256 kbps).
-            .setBufferDurationsMs(30_000, 90_000, 350, 1_000)
+            // Starts with 0.35 s of audio, then keeps a deep reserve so a network drop does not cut the music (about 3 MB at
+            // 256 kbps). After a cut it waits for 2 s of audio, so a weak network does not stutter.
+            .setBufferDurationsMs(30_000, 90_000, 350, 2_000)
             .build()
         return ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
@@ -435,7 +439,7 @@ class PlayerController(
         return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
     }
 
-    /** Silent retry after 1, 2, 4 then 8 s, at once when the address was refused ([refused]: 403, 410). Offline, it waits for the network instead of using up the attempts. */
+    /** Silent retry after 1, 2, 4 then every 8 s (about 45 s in all), at once when the address was refused ([refused]: 403, 410). Offline, it waits for the network instead of using up the attempts. */
     private fun scheduleRetry(track: Track, refused: Boolean = false) {
         fallbackJob?.cancel()
         retryJob?.cancel()
@@ -443,7 +447,7 @@ class PlayerController(
         _state.update { it.copy(isLoading = true, isBuffering = true) }
         waitingForNetwork = !isOnline()
         if (waitingForNetwork) return
-        if (retryAttempt >= 4) {
+        if (retryAttempt >= MAX_RETRIES) {
             activePlayer.playWhenReady = false
             _state.update { it.copy(isLoading = false, isBuffering = false, isPlaying = false) }
             showToast("Connexion instable · Réessaie dans un instant")
@@ -453,7 +457,7 @@ class PlayerController(
             streamCache.clear()
             ZsoundAudioExtractor.onRefused()
         }
-        val waitMs = if (refused && retryAttempt == 0) 0L else 1_000L shl retryAttempt
+        val waitMs = if (refused && retryAttempt == 0) 0L else minOf(8_000L, 1_000L shl retryAttempt)
         retryAttempt++
         retryJob = scope.launch {
             delay(waitMs)

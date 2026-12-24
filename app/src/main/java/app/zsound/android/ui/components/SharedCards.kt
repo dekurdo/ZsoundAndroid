@@ -437,7 +437,7 @@ val LocalSwipeToQueue = staticCompositionLocalOf<((Track) -> Unit)?> { null }
  * row ignores taps for a short while, so a swipe can never start the track.
  */
 @Composable
-private fun Modifier.swipeToQueue(track: Track, palette: ZSPalette, onSwiping: () -> Unit): Modifier {
+internal fun Modifier.swipeToQueue(track: Track, palette: ZSPalette, onSwiping: () -> Unit): Modifier {
     val onQueue = LocalSwipeToQueue.current ?: return this
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()

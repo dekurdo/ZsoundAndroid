@@ -48,6 +48,7 @@ import app.zsound.android.model.Shelf
 import app.zsound.android.model.Track
 import app.zsound.android.model.TrackArtist
 import app.zsound.android.model.ZSMix
+import app.zsound.android.model.ZsPseudo
 import app.zsound.android.player.AudioOutputInfo
 import app.zsound.android.player.PlaybackClockState
 import app.zsound.android.player.PlayerController
@@ -823,6 +824,17 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setSearchFilter(filter: SearchFilter) {
         _searchState.update { it.copy(filter = filter) }
+    }
+
+    /** Opens the library list itself (not the sub-page left open there) on [filter]. */
+    fun openLibrary(filter: LibraryFilter) {
+        _libraryFilter.value = filter
+        _tabStacks.update { it + (RootTab.LIBRARY to emptyList()) }
+        _selectedTab.value = RootTab.LIBRARY
+    }
+
+    fun setPseudo(raw: String) {
+        repo.updatePrefs { it.copy(pseudo = ZsPseudo.clean(raw)) }
     }
 
     fun setLibraryFilter(filter: LibraryFilter) {

@@ -4,7 +4,9 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import app.zsound.android.data.AppUpdater
 import app.zsound.android.data.AudioDiskCache
+import app.zsound.android.data.BackupManager
 import app.zsound.android.data.CachedFormat
+import app.zsound.android.data.LibraryPayload
 import app.zsound.android.data.OfflineRepository
 import app.zsound.android.data.PlaylistExporter
 import app.zsound.android.data.PlaylistLinkImporter
@@ -12,6 +14,7 @@ import app.zsound.android.data.PlaylistProvider
 import app.zsound.android.data.PlaylistTransferParser
 import app.zsound.android.data.RecommendationEngine
 import app.zsound.android.data.YouTubeClient
+import app.zsound.android.data.UserPrefs
 import app.zsound.android.data.ZsOfficialAudio
 import app.zsound.android.model.ArtistPage
 import app.zsound.android.model.ArtistParser
@@ -34,6 +37,7 @@ import app.zsound.android.model.StreamMeta
 import app.zsound.android.model.Track
 import app.zsound.android.model.TrackArtist
 import app.zsound.android.model.ZSEditorial
+import app.zsound.android.model.ZsPseudo
 import app.zsound.android.model.formatStorageBytes
 import app.zsound.android.player.PlaybackClockState
 import app.zsound.android.player.PlayerUiState
@@ -1105,5 +1109,19 @@ class CoreLogicTest {
         assertTrue(ZsTrackDuration.needsOfficialAudio(164, 237.0))
         assertFalse(ZsTrackDuration.needsOfficialAudio(164, 166.0))
         assertFalse(ZsTrackDuration.needsOfficialAudio(0, 237.0))
+    }
+
+    @Test
+    fun pseudoIsCleanedShownAndSavedInTheBackup() {
+        assertEquals("Alex D", ZsPseudo.clean("  Alex \n  D "))
+        assertEquals(ZsPseudo.MAX_LENGTH, ZsPseudo.clean("a".repeat(60)).length)
+        assertEquals("a".repeat(23), ZsPseudo.clean("a".repeat(23) + "\uD83C\uDFB5"))
+        assertEquals("É", ZsPseudo.initial("· éric"))
+        assertNull(ZsPseudo.initial(""))
+        assertEquals("Bonsoir, Alex", ZsPseudo.greeting(21, "Alex"))
+        assertEquals("Bonjour", ZsPseudo.greeting(9, ""))
+        val backup = BackupManager.buildPortableBackup(LibraryPayload(), UserPrefs(pseudo = "Alex"), emptyList())
+        assertEquals("Alex", backup.preferences?.pseudo)
+        assertNull(BackupManager.decodeBackup("""{"preferences":{"autoplay":true}}""")?.preferences?.pseudo)
     }
 }
