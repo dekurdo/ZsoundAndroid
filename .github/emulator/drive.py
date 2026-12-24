@@ -301,9 +301,13 @@ def main():
     pseudo()
     rows = search()
     if len(rows) >= 5:
-        for row in rows[:5]:
-            sh(f"input tap 400 {(row[1] + row[3]) // 2}")
-            time.sleep(1.2)
+        for _ in range(2):  # the mini player hides the last rows: scroll once for more songs
+            for row in rows[:4]:
+                sh(f"input tap 400 {(row[1] + row[3]) // 2}")
+                time.sleep(1.2)
+            sh("input swipe 540 1700 540 900 600")
+            time.sleep(1.5)
+            rows = [b for t, b in nodes() if t == "Options" and 500 < b[1] < 1750]
         check("titres à lire", feed_player() >= 5)
         rows = play_recents()
         started = session()
