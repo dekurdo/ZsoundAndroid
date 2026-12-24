@@ -125,7 +125,10 @@ object YouTubeClient {
             .apply { cachedVisitor?.let { header("X-Goog-Visitor-Id", it) } }
             .build()
         okHttp.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return@withContext null
+            if (!res.isSuccessful) {
+                android.util.Log.w("ZsExtractor", "YouTube Music refused ${endpoint.take(20)}: HTTP ${res.code}")
+                return@withContext null
+            }
             val text = res.body?.string() ?: return@withContext null
             val obj = JSONObject(text)
             obj.optJSONObject("responseContext")?.optString("visitorData")?.takeIf { it.isNotEmpty() }?.let {

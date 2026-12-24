@@ -122,7 +122,10 @@ def search():
     sh("input text ninho%sdes%spiges")
     time.sleep(1)
     sh("input keyevent 66")
-    find("Options", wait=20)
+    for _ in range(4):  # YouTube sometimes refuses a request from GitHub's servers
+        if find("Options", wait=12):
+            break
+        tap_text("Réessayer", wait=1)
     shot("06-resultats")
     rows = [b for t, b in nodes() if t == "Options"]
     check("résultats de recherche", len(rows) >= 3, f"{len(rows)} titres")
