@@ -471,8 +471,11 @@ object ZsoundAudioExtractor {
     }
 
     private fun parseStream(json: JSONObject, ua: String): ResolvedStream? {
-        val status = json.optJSONObject("playabilityStatus")?.optString("status")
-        if (status != "OK") return null
+        val playability = json.optJSONObject("playabilityStatus")
+        if (playability?.optString("status") != "OK") {
+            Log.w("ZsExtractor", "Refused: ${playability?.optString("status")} ${playability?.optString("reason")}")
+            return null
+        }
         val streaming = json.optJSONObject("streamingData") ?: return null
         val adaptive = streaming.optJSONArray("adaptiveFormats") ?: JSONArray()
         val formats = mutableListOf<AudioFormat>()

@@ -1,10 +1,15 @@
-"""Drives the debug APK with adb: pseudo, playback, background, swipe to queue, queue, network cut. Screenshots in shots/."""
+"""Drives the debug APK with adb: pseudo, playback, background, swipe to queue, queue, network cut. Screenshots in shots/.
+
+YouTube refuses GitHub's servers, so the player is fed public test songs through the app's own address cache.
+"""
 import glob
+import json
 import os
 import re
 import subprocess
 import sys
 import time
+import urllib.request
 import xml.etree.ElementTree as ET
 
 PKG = "app.zsound.android.debug"
@@ -30,7 +35,8 @@ def nodes():
             out = []
             for n in ET.fromstring(raw).iter("node"):
                 x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
-                out.append((n.get("text") or n.get("content-desc") or "", (x1, y1, x2, y2)))
+                label = "SeekBar" if n.get("class", "").endswith("SeekBar") else n.get("text") or n.get("content-desc") or ""
+                out.append((label, (x1, y1, x2, y2)))
             return out
         time.sleep(1)
     return []
@@ -123,6 +129,38 @@ def search():
     return rows
 
 
+def feed_player():
+    """Gives every track in Récents a public song as its audio address, then restarts the app."""
+    time.sleep(3)
+    sh(f"am force-stop {PKG}")
+    recents = json.loads(sh(f"run-as {PKG} cat files/library.json"))["recents"]
+    cache = {}
+    for i, track in enumerate(recents):
+        url = f"https://www.soundhelix.com/examples/mp3/SoundHelix-Song-{i + 1}.mp3"
+        size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=20).headers["Content-Length"])
+        cache[track["id"]] = {
+            "formats": [{"itag": 140, "url": url, "codec": "AAC", "kbps": 192, "sampleRate": 44100, "contentLength": size, "isHLS": False}],
+            "expiresAtMs": int(time.time() * 1000) + 5 * 3600 * 1000,
+        }
+    with open("urls.json", "w") as f:
+        json.dump(cache, f)
+    subprocess.run(["adb", "push", "urls.json", "/data/local/tmp/urls.json"], check=True)
+    sh(f"chmod 644 /data/local/tmp/urls.json; run-as {PKG} cp /data/local/tmp/urls.json cache/zs_stream_urls_v2.json")
+    launch()
+    return len(recents)
+
+
+def play_recents():
+    """Plays the first song of Récents, which queues the others. Returns the rows' menu buttons."""
+    tap_text("Accueil", last=True)
+    tap_text("Récents")
+    time.sleep(1.5)
+    rows = [b for t, b in nodes() if t == "Options"]
+    sh(f"input tap 400 {(rows[0][1] + rows[0][3]) // 2}")
+    wait_playing()
+    return rows
+
+
 def queue():
     mini = find("Pause", wait=5)
     if not mini:
@@ -154,10 +192,40 @@ def queue():
     shot("11-titre-retire")
     left = names()
     check("balayage gauche retire le titre", left != moved, f"{moved} -> {left}")
+
+
+def clear_queue():
+    launch()
+    play_recents()
+    mini = find("Pause", wait=10)
+    if not mini:
+        return check("tout effacer", False, "rien en lecture")
+    sh(f"input tap 300 {(mini[1] + mini[3]) // 2}")
+    time.sleep(2)
+    tap_text("File d'attente", last=True)
+    time.sleep(1)
     tap_text("Tout effacer")
     time.sleep(1)
     shot("12-tout-effacer")
     check("tout effacer", find("Rien à suivre.", wait=4) or not find("Déplacer", wait=1))
+
+
+def natural_end():
+    """Jumps near the end of the song: the next one must follow by itself."""
+    bar = find("SeekBar", wait=5)
+    if not bar:
+        return check("barre de progression", False)
+    old = session()
+    sh(f"input tap {bar[0] + (bar[2] - bar[0]) * 95 // 100} {(bar[1] + bar[3]) // 2}")
+    time.sleep(2)
+    jumped = session()
+    check("saut dans le titre", jumped[1] > 60 and jumped[2] == old[2], f"{old} -> {jumped}")
+    end = time.time() + 45
+    while time.time() < end and session()[2] == old[2]:
+        time.sleep(0.5)
+    time.sleep(1)
+    new = session()
+    check("fin naturelle : le titre suivant s'enchaîne", new[0] == "PLAYING" and new[2] != old[2], f"{jumped} -> {new}")
 
 
 def network():
@@ -176,6 +244,14 @@ def network():
     time.sleep(15)
     back = session()
     check("coupure réseau de 12 s : même titre, lecture active", cut[2] == back[2] and back[0] == "PLAYING", f"{cut} -> {back}")
+    sh("input keyevent 87")  # a new song, cut before it is loaded
+    sh("cmd connectivity airplane-mode enable")
+    time.sleep(10)
+    cut = session()
+    sh("cmd connectivity airplane-mode disable")
+    time.sleep(20)
+    back = session()
+    check("coupure au démarrage d'un titre : il reprend seul", cut[2] == back[2] and back[0] == "PLAYING", f"{cut} -> {back}")
 
 
 def screens():
@@ -217,30 +293,39 @@ def main():
     shot("01-accueil-premier-lancement")
     pseudo()
     rows = search()
-    if len(rows) >= 3:
-        sh(f"input tap 400 {(rows[0][1] + rows[0][3]) // 2}")
-        started = wait_playing()
+    if len(rows) >= 5:
+        for row in rows[:5]:
+            sh(f"input tap 400 {(row[1] + row[3]) // 2}")
+            time.sleep(1.2)
+        check("titres à lire", feed_player() >= 5)
+        rows = play_recents()
+        started = session()
         time.sleep(6)
         check("lecture lancée", session()[0] == "PLAYING", f"{started} -> {session()}")
         before = session()[2]
-        for i, row in enumerate(rows[1:4]):
+        for i, row in enumerate(rows[2:5]):
             y = (row[1] + row[3]) // 2
-            if y > 1900:
-                break
             sh(f"input swipe 250 {y} 800 {y} 350")
             time.sleep(0.4)
             if i == 0:
                 shot("07-ajout-file")
             time.sleep(1)
         check("glisser ne lance pas le titre", session()[2] == before, session())
+        mini = find("Pause", wait=5)
+        if mini:
+            sh(f"input tap 300 {(mini[1] + mini[3]) // 2}")
+            time.sleep(3)
+            natural_end()
+            sh("input keyevent 4")
+            time.sleep(1)
         queue()
+        old = session()[2]
+        sh("input keyevent 87")  # media next
+        time.sleep(4)
+        s = wait_playing(20)
+        check("titre suivant", s[0] == "PLAYING" and s[2] != old, s)
         network()
-        for i in range(4):
-            old = session()[2]
-            sh("input keyevent 87")  # media next
-            time.sleep(4)
-            s = wait_playing(20)
-            check(f"titre suivant {i + 1}", s[0] == "PLAYING" and s[2] != old, s)
+        clear_queue()
     screens()
 
 
