@@ -212,6 +212,9 @@ def clear_queue():
     time.sleep(1)
     shot("12-tout-effacer")
     check("tout effacer", find("Rien à suivre.", wait=4) or not find("Déplacer", wait=1))
+    sh("input keyevent 4")
+    time.sleep(1)
+    sh("input keyevent 4")
 
 
 def natural_end():
@@ -335,7 +338,10 @@ def main():
         sh("input keyevent 87")  # media next
         time.sleep(4)
         s = wait_playing(20)
-        check("titre suivant", s[0] == "PLAYING" and s[2] != old, s)
+        check("titre suivant depuis un casque", s[0] == "PLAYING" and s[2] != old, s)
+        sh("input keyevent 88")  # media previous, within the first 3 s or back to the start
+        time.sleep(2)
+        check("titre précédent depuis un casque", session()[1] < s[1] + 3 or session()[2] != s[2], session())
         network()
         clear_queue()
     screens()
