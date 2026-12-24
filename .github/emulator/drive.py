@@ -135,9 +135,9 @@ def feed_player():
     sh(f"am force-stop {PKG}")
     recents = json.loads(sh(f"run-as {PKG} cat files/library.json"))["recents"]
     cache = {}
-    for i, track in enumerate(recents):
-        url = f"https://www.soundhelix.com/examples/mp3/SoundHelix-Song-{i + 1}.mp3"
-        size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=20).headers["Content-Length"])
+    url = "https://storage.googleapis.com/wvmedia/clear/h264/tears/tears_audio_eng.mp4"  # 12 min, indexed: seeking works
+    size = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=20).headers["Content-Length"])
+    for track in recents:
         cache[track["id"]] = {
             "formats": [{"itag": 140, "url": url, "codec": "AAC", "kbps": 192, "sampleRate": 44100, "contentLength": size, "isHLS": False}],
             "expiresAtMs": int(time.time() * 1000) + 5 * 3600 * 1000,
@@ -197,6 +197,7 @@ def queue():
 def clear_queue():
     launch()
     play_recents()
+    sh("input keyevent 4")
     mini = find("Pause", wait=10)
     if not mini:
         return check("tout effacer", False, "rien en lecture")
@@ -319,6 +320,14 @@ def main():
             sh("input keyevent 4")
             time.sleep(1)
         queue()
+        old = session()
+        sh("input keyevent 87")
+        time.sleep(4)
+        print("bouton casque, file ouverte :", old, "->", session(), flush=True)
+        sh("input keyevent 4")
+        time.sleep(1)
+        sh("input keyevent 4")
+        time.sleep(1)
         old = session()[2]
         sh("input keyevent 87")  # media next
         time.sleep(4)

@@ -819,6 +819,7 @@ private fun FullPlayerArtworkStage(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FullPlayerSeekSection(
     clockState: StateFlow<PlaybackClockState>,
@@ -853,12 +854,19 @@ private fun FullPlayerSeekSection(
                 onSeek(scrubValue.toDouble().coerceIn(0.0, duration))
             },
             valueRange = 0f..maxRange,
-            colors = SliderDefaults.colors(
-                // Zsound signature blue: played part and thumb.
-                thumbColor = palette.accentLight,
-                activeTrackColor = palette.accentLight,
-                inactiveTrackColor = Color.White.copy(alpha = 0.20f)
-            ),
+            thumb = { Box(modifier = Modifier.size(14.dp).background(palette.accentLight, CircleShape)) },
+            track = { slider ->
+                SliderDefaults.Track(
+                    sliderState = slider,
+                    modifier = Modifier.height(4.dp),
+                    colors = SliderDefaults.colors(
+                        activeTrackColor = palette.accentLight,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.20f)
+                    ),
+                    drawStopIndicator = null,
+                    thumbTrackGapSize = 0.dp
+                )
+            },
             modifier = Modifier.fillMaxWidth()
         )
         Row(modifier = Modifier.fillMaxWidth()) {
