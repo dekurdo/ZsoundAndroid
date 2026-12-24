@@ -56,6 +56,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -779,7 +780,8 @@ private fun MoodTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg = colorFromHex(mood.colorHex)
+    // Darkened, so the white title stays readable on YouTube's pale colours.
+    val bg = lerp(colorFromHex(mood.colorHex), Color(0xFF15151C), 0.55f)
     Box(
         modifier = modifier
             .height(82.dp)

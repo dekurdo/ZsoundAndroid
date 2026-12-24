@@ -190,7 +190,7 @@ fun ProfileDrawer(
                     )
                 }
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize().background(palette.surface.copy(alpha = 0.9f))) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

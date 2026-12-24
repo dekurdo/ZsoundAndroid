@@ -1173,8 +1173,8 @@ enum class RepeatMode {
 
 @Serializable
 enum class AppThemeMode(val title: String, val subtitle: String) {
-    AMOLED("Noir pur AMOLED", "Pixels éteints #000000 avec lueur verre"),
-    ZSOUND("Zsound Bleu", "Bleu nuit signature & reflets Zsound")
+    AMOLED("Noir pur AMOLED", "Noir total #000000"),
+    ZSOUND("Zsound Bleu", "Bleu nuit")
 }
 
 @Immutable

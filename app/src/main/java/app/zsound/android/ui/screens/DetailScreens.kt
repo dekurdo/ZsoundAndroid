@@ -1080,13 +1080,12 @@ fun LocalTracksDetailScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(subtitle, color = palette.textMuted, fontSize = 13.5.sp)
                     Spacer(modifier = Modifier.height(14.dp))
-                    Row(
+                    if (tracks.isNotEmpty()) Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = { if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, title, false) },
-                            enabled = tracks.isNotEmpty(),
+                            onClick = { onPlayTracks(tracks, 0, title, false) },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                             shape = CircleShape
                         ) {
@@ -1095,15 +1094,14 @@ fun LocalTracksDetailScreen(
                             Text("Lire", color = Color.White, fontWeight = FontWeight.SemiBold)
                         }
                         OutlinedButton(
-                            onClick = { if (tracks.isNotEmpty()) onPlayTracks(tracks, 0, title, true) },
-                            enabled = tracks.isNotEmpty(),
+                            onClick = { onPlayTracks(tracks, 0, title, true) },
                             shape = CircleShape
                         ) {
                             Icon(Icons.Filled.Shuffle, null, tint = palette.textPrimary)
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Aléatoire", color = palette.textPrimary)
                         }
-                        if (!isDownloadsScreen && tracks.isNotEmpty()) {
+                        if (!isDownloadsScreen) {
                             BatchOfflineDownloadButton(
                                 tracks = tracks,
                                 offlineUi = offlineUi,
@@ -1115,10 +1113,14 @@ fun LocalTracksDetailScreen(
                     }
                 }
             }
-            if (isDownloadsScreen && tracks.isEmpty()) {
+            if (tracks.isEmpty()) {
                 item(key = "dl_empty") {
                     Text(
-                        text = "Télécharge tes titres, albums ou playlists avec la flèche ↓ pour les écouter sans connexion.",
+                        text = when {
+                            isDownloadsScreen -> "Télécharge tes titres, albums ou playlists avec la flèche ↓ pour les écouter sans connexion."
+                            title == "Titres likés" -> "Appuie sur le cœur d'un titre pour le retrouver ici."
+                            else -> "Aucun titre pour l'instant."
+                        },
                         color = palette.textMuted,
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center,

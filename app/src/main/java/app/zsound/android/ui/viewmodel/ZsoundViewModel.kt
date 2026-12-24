@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class RootTab(val label: String) {
@@ -539,6 +540,7 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
             instantSearchJob = viewModelScope.launch {
                 delay(150)
                 val res = runCatching { YouTubeClient.searchAll(trimmed) }
+                if (!isActive) return@launch // replaced by a newer search: its cancellation is not an error
                 if (_searchState.value.query.trim() == trimmed) {
                     res.onSuccess { results ->
                         _searchState.update {
@@ -610,6 +612,7 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
         }
         instantSearchJob = viewModelScope.launch {
             val res = runCatching { YouTubeClient.searchAll(q) }
+            if (!isActive) return@launch
             res.onSuccess { results ->
                 _searchState.update {
                     it.copy(results = results, isLoading = false, errorMessage = null)

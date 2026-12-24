@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,7 +128,10 @@ fun LibraryScreen(
         }
         Spacer(modifier = Modifier.height(10.dp))
 
+        val chips = rememberLazyListState()
+        LaunchedEffect(filter) { chips.animateScrollToItem(filter.ordinal) }
         LazyRow(
+            state = chips,
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -318,6 +323,16 @@ fun LibraryScreen(
                 LibraryFilter.PLAYLISTS -> savedPlaylists
                 LibraryFilter.ALBUMS -> savedAlbums
                 LibraryFilter.ARTISTS -> savedArtists
+            }
+            if (savedToShow.isEmpty() && (filter == LibraryFilter.ALBUMS || filter == LibraryFilter.ARTISTS)) {
+                item(key = "saved_empty") {
+                    Text(
+                        text = if (filter == LibraryFilter.ALBUMS) "Enregistre un album pour le retrouver ici." else "Suis un artiste depuis sa page pour le retrouver ici.",
+                        color = palette.textMuted,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(vertical = 20.dp, horizontal = 8.dp)
+                    )
+                }
             }
             itemsIndexed(savedToShow, key = { idx, it -> "sv_${idx}_${it.kind.name}_${it.id}" }) { _, col ->
                 val isArtist = col.kind == CollectionKind.ARTIST
