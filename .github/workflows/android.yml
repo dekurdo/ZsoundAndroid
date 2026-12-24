@@ -94,6 +94,7 @@ jobs:
             - Réseau faible (4G, métro) : la lecture insiste plus longtemps et reprend au même endroit, avec moins de micro-coupures
             - Recherche : plus de message d'erreur quand on valide pendant la frappe
             - Casque, notification et écran verrouillé : « suivant » et « précédent » changent bien de titre
+            - File d'attente : balayer un titre vers la gauche n'en retire plus deux
             - Accueil : glisser un titre de la grille vers la droite l'ajoute à la file d'attente
           files: Zsound-android.apk
           make_latest: true

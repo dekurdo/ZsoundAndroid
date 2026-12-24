@@ -1267,14 +1267,15 @@ private fun LazyListScope.queueRows(
         )
         val currentIndex by rememberUpdatedState(i)
         val haptic = LocalHapticFeedback.current
+        // Compose asks for confirmation several times per swipe: without this, the rows below would go too.
+        val removed = remember { mutableStateOf(false) }
         val dismissState = rememberSwipeToDismissBoxState(
             confirmValueChange = { value ->
-                if (value == SwipeToDismissBoxValue.EndToStart) {
+                if (value == SwipeToDismissBoxValue.EndToStart && !removed.value) {
+                    removed.value = true
                     onRemove(isManual, currentIndex)
-                    true
-                } else {
-                    false
                 }
+                false
             }
         )
         SwipeToDismissBox(

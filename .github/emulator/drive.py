@@ -193,8 +193,8 @@ def queue():
     sh(f"input swipe 700 {y} 60 {y} 250")
     time.sleep(1.5)
     shot("11-titre-retire")
-    left = names()
-    check("balayage gauche retire le titre", left != moved, f"{moved} -> {left}")
+    left = len([1 for t, _ in nodes() if t == "Déplacer"])
+    check("balayage gauche retire un seul titre", left == len(handles) - 1, f"{len(handles)} -> {left}")
 
 
 def clear_queue():
@@ -326,10 +326,6 @@ def main():
             sh("input keyevent 4")
             time.sleep(1)
         queue()
-        old = session()
-        sh("input keyevent 87")
-        time.sleep(4)
-        print("bouton casque, file ouverte :", old, "->", session(), flush=True)
         sh("input keyevent 4")
         time.sleep(1)
         sh("input keyevent 4")
