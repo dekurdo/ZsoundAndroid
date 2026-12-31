@@ -1046,6 +1046,7 @@ data class MoodGroup(
 }
 
 @Immutable
+@Serializable
 data class SearchResults(
     val top: CollectionItem?,
     val songs: List<Track>,
