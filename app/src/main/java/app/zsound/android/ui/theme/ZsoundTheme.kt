@@ -106,7 +106,7 @@ data class ZSPalette(
     }
 }
 
-private val SmokedGlass = Color(0xFF0D0E11)
+private val SmokedGlass = Color(0xFF060608)
 
 /** Screen content recorded by [recordGlassBackdrop], drawn blurred inside the glass that floats above it. */
 class GlassBackdrop(val layer: GraphicsLayer, val background: Color)
@@ -144,7 +144,8 @@ fun GlassSurface(
     val blurLayer = rememberGraphicsLayer()
     val blurRadius = with(LocalDensity.current) { 22.dp.toPx() }
     var origin by remember { mutableStateOf(Offset.Zero) }
-    val smoke = if (backdrop != null) 0.52f else 0.86f
+    val smoke = if (backdrop != null) 0.54f else 0.88f
+    val onePxDp = with(LocalDensity.current) { 1f.toDp() }
     Box(
         modifier = modifier
             .shadow(
@@ -170,9 +171,9 @@ fun GlassSurface(
                         listOf(SmokedGlass.copy(alpha = smoke), SmokedGlass.copy(alpha = smoke + 0.08f))
                     )
                 )
-                if (!palette.isAmoled) drawRect(palette.accent.copy(alpha = 0.18f))
+                if (!palette.isAmoled) drawRect(palette.accent.copy(alpha = 0.14f))
             }
-            .border(width = 0.6.dp, brush = rimBrush(0.22f), shape = shape),
+            .border(width = onePxDp.coerceAtLeast(0.5.dp), brush = rimBrush(0.24f), shape = shape),
         content = content
     )
 }
@@ -229,27 +230,33 @@ fun ZsoundLogoMark(size: Dp = 30.dp, modifier: Modifier = Modifier) {
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(radius))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF3D7BFF), Color(0xFF2452E0), Color(0xFF142E8F))
-                )
-            )
-            .border(0.75.dp, Color.White.copy(alpha = 0.26f), RoundedCornerShape(radius)),
+            .background(Color(0xFF000000))
+            .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(radius)),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(size * 0.52f)) {
+        Canvas(modifier = Modifier.size(width = size * 0.62f, height = size * 0.56f)) {
             val w = this.size.width
             val h = this.size.height
             val path = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(w, 0f)
-                lineTo(0f, h)
-                lineTo(w, h)
+                // Geometric Z (left)
+                moveTo(0.04f * w, 0.16f * h)
+                lineTo(0.43f * w, 0.16f * h)
+                lineTo(0.04f * w, 0.84f * h)
+                lineTo(0.43f * w, 0.84f * h)
+
+                // Geometric S (right)
+                moveTo(0.95f * w, 0.24f * h)
+                quadraticTo(0.95f * w, 0.15f * h, 0.76f * w, 0.15f * h)
+                quadraticTo(0.57f * w, 0.15f * h, 0.57f * w, 0.31f * h)
+                quadraticTo(0.57f * w, 0.46f * h, 0.76f * w, 0.50f * h)
+                quadraticTo(0.96f * w, 0.54f * h, 0.96f * w, 0.69f * h)
+                quadraticTo(0.96f * w, 0.85f * h, 0.76f * w, 0.85f * h)
+                quadraticTo(0.57f * w, 0.85f * h, 0.57f * w, 0.76f * h)
             }
             drawPath(
                 path = path,
                 color = Color.White,
-                style = Stroke(width = w * 0.24f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (size.toPx() * 0.115f).coerceAtLeast(3f), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
     }

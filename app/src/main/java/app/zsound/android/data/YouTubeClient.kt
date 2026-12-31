@@ -72,6 +72,9 @@ object YouTubeClient {
     @Serializable
     private data class DiskArtistEnvelope(val savedAtMs: Long, val page: ArtistPage)
 
+    @Serializable
+    private data class DiskSearchEnvelope(val savedAtMs: Long, val results: SearchResults)
+
     private data class CachedEntry<T>(val value: T, val expiresAtMs: Long)
 
     private val searchMemCache = ConcurrentHashMap<String, CachedEntry<SearchResults>>()
@@ -83,11 +86,16 @@ object YouTubeClient {
     private val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     @Volatile
     private var artistDiskDir: File? = null
+    @Volatile
+    private var searchDiskDir: File? = null
 
     fun initCache(cacheRoot: File) {
         val dir = File(cacheRoot, "zs_artist_cache")
         if (!dir.exists()) dir.mkdirs()
         artistDiskDir = dir
+        val sDir = File(cacheRoot, "zs_search_cache")
+        if (!sDir.exists()) sDir.mkdirs()
+        searchDiskDir = sDir
     }
 
     fun clearMemoryCaches() {
@@ -95,6 +103,12 @@ object YouTubeClient {
         artistMemCache.clear()
         studioUpgradeCache.clear()
         newReleasesCache = null
+    }
+
+    private fun searchDiskFile(key: String): File? {
+        val dir = searchDiskDir ?: return null
+        val safe = key.map { if (it.isLetterOrDigit() || it == '-' || it == '_') it else '_' }.joinToString("").take(80)
+        return File(dir, "${safe}_${kotlin.math.abs(key.hashCode())}.json")
     }
 
     private fun artistDiskFile(id: String): File? {
@@ -334,6 +348,17 @@ object YouTubeClient {
         val cacheKey = query.trim().lowercase()
         val now = System.currentTimeMillis()
         searchMemCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return@coroutineScope it.value }
+        if (cacheKey.isNotEmpty()) {
+            searchDiskFile(cacheKey)?.let { file ->
+                if (file.exists()) {
+                    val env = runCatching { codec.decodeFromString<DiskSearchEnvelope>(file.readText()) }.getOrNull()
+                    if (env != null && now - env.savedAtMs < 24 * 3600_000L) {
+                        searchMemCache[cacheKey] = CachedEntry(env.results, now + 10 * 60_000L)
+                        return@coroutineScope env.results
+                    }
+                }
+            }
+        }
 
         val coreQ = AudioVersionFilter.coreSearchQuery(query)
         val songsDeferred = async {
@@ -436,6 +461,11 @@ object YouTubeClient {
         )
         if (searchMemCache.size > 80) searchMemCache.clear()
         searchMemCache[cacheKey] = CachedEntry(res, now + 10 * 60_000L)
+        if (cacheKey.isNotEmpty()) {
+            searchDiskFile(cacheKey)?.let { file ->
+                runCatching { file.writeText(codec.encodeToString(DiskSearchEnvelope(now, res))) }
+            }
+        }
         res
     }
 

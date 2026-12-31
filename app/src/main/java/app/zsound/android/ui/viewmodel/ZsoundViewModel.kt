@@ -560,15 +560,8 @@ class ZsoundViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }.onFailure { err ->
                         if (err is kotlinx.coroutines.CancellationException || !isActive) return@launch
-                        android.util.Log.w("ZsSearch", "Instant search failed for '$trimmed': ${err.message}", err)
-                        _searchState.update {
-                            it.copy(
-                                isLoading = false,
-                                errorMessage = if (it.results.songs.isEmpty() && it.results.artists.isEmpty()) {
-                                    "Recherche impossible. Vérifie ta connexion."
-                                } else null
-                            )
-                        }
+                        android.util.Log.d("ZsSearch", "Instant search skipped for '$trimmed': ${err.message}")
+                        _searchState.update { it.copy(isLoading = false, errorMessage = null) }
                     }
                 }
             }

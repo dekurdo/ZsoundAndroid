@@ -2,6 +2,7 @@ package app.zsound.android.ui.screens
 
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +37,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +64,7 @@ import app.zsound.android.ui.components.ShimmerBox
 import app.zsound.android.ui.components.TrackCard
 import app.zsound.android.ui.components.swipeToQueue
 import app.zsound.android.ui.theme.ZSPalette
+import app.zsound.android.ui.theme.ZsoundLogoMark
 import app.zsound.android.ui.viewmodel.HomeUiState
 import app.zsound.android.ui.viewmodel.LibraryFilter
 import app.zsound.android.ui.viewmodel.ReleaseRadarUiState
@@ -94,6 +99,7 @@ fun HomeScreen(
     onPlayMix: (ZSMix) -> Unit
 ) {
     val greeting = remember(pseudo) { ZsPseudo.greeting(Calendar.getInstance().get(Calendar.HOUR_OF_DAY), pseudo) }
+    var homeFilter by remember { mutableStateOf(0) } // 0 = Tout, 1 = Musique, 2 = Mix
     val quickGridTracks = remember(library.recents, library.likes) {
         (library.recents.take(6) + library.likes).distinctBy { it.id }.take(6)
     }
@@ -124,11 +130,13 @@ fun HomeScreen(
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    ZsoundLogoMark(size = 30.dp)
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = greeting,
                         color = palette.textPrimary,
-                        fontSize = 24.sp,
-                        lineHeight = 28.sp,
+                        fontSize = 23.sp,
+                        lineHeight = 27.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -137,6 +145,40 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     IconButton(onClick = onOpenProfile, modifier = Modifier.size(48.dp)) {
                         ProfileAvatar(palette = palette, pseudo = pseudo, size = 36.dp)
+                    }
+                }
+            }
+
+            item(key = "filter_pills") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("Tout", "Musique", "Mix").forEachIndexed { idx, label ->
+                        val selected = homeFilter == idx
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) palette.accent else palette.cardFillStrong)
+                                .border(
+                                    0.7.dp,
+                                    if (selected) palette.accentLight.copy(alpha = 0.35f) else palette.edge,
+                                    CircleShape
+                                )
+                                .clickable { homeFilter = idx }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) Color.White else palette.textSecondary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -262,7 +304,7 @@ fun HomeScreen(
                 }
             }
 
-            if (library.likes.isNotEmpty() || library.recents.isNotEmpty()) {
+            if (homeFilter != 1 && (library.likes.isNotEmpty() || library.recents.isNotEmpty())) {
                 item(key = "for_you_glass") {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -314,7 +356,7 @@ fun HomeScreen(
                 }
             }
 
-            if (resumeTracks.isNotEmpty()) {
+            if (homeFilter != 2 && resumeTracks.isNotEmpty()) {
                 item(key = "reprendre") {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(

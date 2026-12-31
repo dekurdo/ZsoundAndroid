@@ -188,13 +188,10 @@ fun FloatingGlassTabBar(
                         alpha = if (inBar || isDragging) 1f else 0f
                     }
                     .clip(CircleShape)
-                    .background(
-                        if (palette.isAmoled) Color.White.copy(alpha = if (isDragging) 0.24f else 0.17f)
-                        else palette.accent.copy(alpha = if (isDragging) 0.38f else 0.28f)
-                    )
+                    .background(Color.White.copy(alpha = if (isDragging) 0.22f else 0.14f))
                     .border(
-                        width = 0.6.dp,
-                        color = if (palette.isAmoled) Color.White.copy(alpha = 0.14f) else palette.accentLight.copy(alpha = 0.26f),
+                        width = 0.7.dp,
+                        color = Color.White.copy(alpha = if (isDragging) 0.26f else 0.18f),
                         shape = CircleShape
                     )
             )
@@ -246,9 +243,9 @@ fun FloatingGlassTabBar(
                         RootTab.SETTINGS -> if (isSelected) Icons.Filled.Settings else Icons.Outlined.Settings
                     }
                     val tint = when {
-                        isDragging && prox > 0.45f -> if (palette.isAmoled) Color.White else palette.accentLight
+                        isDragging && prox > 0.45f -> Color.White
                         isSelected -> Color.White
-                        else -> palette.textMuted
+                        else -> Color.White.copy(alpha = 0.54f)
                     }
                     Column(
                         modifier = Modifier

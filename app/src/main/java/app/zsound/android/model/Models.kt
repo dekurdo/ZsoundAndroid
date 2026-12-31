@@ -478,12 +478,13 @@ object AudioVersionFilter {
 
         tracks.forEachIndexed { idx, tr ->
             if (!seenIds.add(tr.id)) return@forEachIndexed
-            val baseKey = normalizedBaseKey(tr.title, tr.artist)
+            val tags = versionTags(tr.title).sorted().joinToString(",")
+            val baseKey = "${normalizedBaseKey(tr.title, tr.artist)}|$tags"
             val score = studioScore(tr, query)
             val clean = cleanedTrack(tr)
             val list = buckets.getOrPut(baseKey) { mutableListOf() }
             val matchIdx = list.indexOfFirst { existing ->
-                existing.track.seconds == 0 || clean.seconds == 0 || abs(existing.track.seconds - clean.seconds) <= 3
+                existing.track.seconds == 0 || clean.seconds == 0 || abs(existing.track.seconds - clean.seconds) <= 12
             }
             if (matchIdx >= 0) {
                 if (score > list[matchIdx].score) {
